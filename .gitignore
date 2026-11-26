@@ -1,0 +1,24 @@
+# Thư viện, kết quả build, cache
+node_modules/
+dist/
+build/
+coverage/
+.vite/
+*.tsbuildinfo
+
+# Biến môi trường; chỉ giữ .env.example
+.env
+.env.*
+!.env.example
+
+# File tạm của Office, hệ điều hành, trình soạn thảo
+~$*
+.~lock.*
+.DS_Store
+Thumbs.db
+.idea/
+*.swp
+
+# Log
+*.log
+npm-debug.log*
