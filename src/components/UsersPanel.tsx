@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { KeyRound, LogOut, Pencil, ShieldCheck, Trash2, UserPlus, X } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
-import { useAuth, type User, type UserRole, type UserStatus } from '../lib/auth';
+import { ROLE_LABELS, useAuth, type User, type UserRole, type UserStatus } from '../lib/auth';
 import { PasswordInput } from './PasswordInput';
 import { matchesSearch } from '../lib/text';
 import { SearchInput } from './SearchInput';
@@ -28,13 +28,13 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
     email: user.email,
     name: user.name,
     method: [user.hasPassword && 'Mật khẩu', user.hasGoogle && 'Google'].filter(Boolean).join(', '),
-    role: user.role === 'ADMIN' ? 'Quản trị viên' : 'Người dùng',
+    role: ROLE_LABELS[user.role] || user.role,
     status: STATUS_BADGE[user.status][0],
     sessions: user.activeSessions || 0,
     lastLogin: user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString('vi-VN') : '',
   }), []);
   const excel = useExcelFilter(userValues);
-  const searchedUsers = users.filter((user) => matchesSearch(query, user.name, user.email, user.role === 'ADMIN' ? 'quản trị admin' : 'người dùng', user.status === 'ACTIVE' ? 'hoạt động' : user.status === 'PENDING' ? 'chờ duyệt' : 'đã khóa'));
+  const searchedUsers = users.filter((user) => matchesSearch(query, user.name, user.email, ROLE_LABELS[user.role], user.status === 'ACTIVE' ? 'hoạt động' : user.status === 'PENDING' ? 'chờ duyệt' : 'đã khóa'));
   const shownUsers = excel.apply(searchedUsers);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -119,6 +119,7 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
             <PasswordInput className="text-input" required placeholder="Mật khẩu" title={PASSWORD_HINT} autoComplete="new-password" value={draft.password} onChange={(event) => setDraft({ ...draft, password: event.target.value })} />
             <select className="cell-select" value={draft.role} onChange={(event) => setDraft({ ...draft, role: event.target.value as UserRole })}>
               <option value="USER">Người dùng</option>
+              <option value="MANAGER">Quản lý</option>
               <option value="ADMIN">Quản trị viên</option>
             </select>
             <button className="button button-primary" disabled={busy} type="submit">Tạo (dùng được ngay)</button>
@@ -162,6 +163,7 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
                     <td>
                       <select className="cell-select" value={user.role} disabled={busy || locked} onChange={(event) => void update(user.id, { role: event.target.value as UserRole })}>
                         <option value="USER">Người dùng</option>
+                        <option value="MANAGER">Quản lý</option>
                         <option value="ADMIN">Quản trị viên</option>
                       </select>
                     </td>

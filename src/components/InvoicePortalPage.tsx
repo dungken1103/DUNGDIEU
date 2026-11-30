@@ -7,6 +7,8 @@ import { ExcelFilterCell, ExcelFilterStatus } from './ExcelFilter';
 import { useExcelFilter } from '../lib/excelFilter';
 import { InvoiceDetailModal, type InvoiceView } from './InvoiceDetailModal';
 import { ExpandableText } from './ExpandableText';
+import { PortalSyncBar, type SyncedList } from './PortalSyncBar';
+import { PdfBatchPanel } from './PdfBatchPanel';
 
 type Kind = 'purchase' | 'sold';
 
@@ -31,7 +33,10 @@ async function downloadGet(url: string, fileName: string) {
   const response = await api.get(url, { responseType: 'blob' });
   const link = document.createElement('a');
   link.href = URL.createObjectURL(response.data);
-  link.download = fileName;
+  // Máy chủ đặt tên file (vd mua_chi_tiet_<từ>_<đến>_<MST>.xlsx) → dùng tên đó nếu đọc được.
+  const disposition = String(response.headers['content-disposition'] || '');
+  const named = /filename*=UTF-8''([^;]+)/i.exec(disposition)?.[1] || /filename="([^"]+)"/i.exec(disposition)?.[1];
+  link.download = named ? decodeURIComponent(named) : fileName;
   link.click();
   URL.revokeObjectURL(link.href);
 }
@@ -41,11 +46,14 @@ async function downloadGet(url: string, fileName: string) {
  * người dùng tự đăng nhập cổng trên trình duyệt → tiện ích "Sổ Sách – Tải hóa đơn" tải hàng loạt thành 1 file .zip
  * → kéo file vào đây để ra bảng kê Excel (danh sách, chi tiết hàng hóa, thống kê) và gói XML.
  */
-export function InvoicePortalPage({ onHome }: { onHome: () => void }) {
+/** sync = trang thử nghiệm "Đồng bộ hóa đơn từ cổng thuế": thanh đồng bộ qua tiện ích thay cho phần kéo file. */
+export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void; sync?: boolean }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [job, setJob] = useState<PortalJob | null>(null);
   const [selected, setSelected] = useState<PortalInvoice | null>(null);
+  const [pdfOpen, setPdfOpen] = useState(false);
+  const [pdfAuto, setPdfAuto] = useState(false); // đồng bộ xong → tự mở bảng PDF và tự tải
   const [query, setQuery] = useState('');
   const invoiceValues = useCallback((invoice: PortalInvoice): Record<string, unknown> => ({
     kind: invoice.kind === 'purchase' ? 'Mua vào' : 'Bán ra',
@@ -113,6 +121,32 @@ export function InvoicePortalPage({ onHome }: { onHome: () => void }) {
   };
   const removeFile = (kind: Kind, index: number) => void upload({ ...files, [kind]: files[kind].filter((_file, i) => i !== index) });
 
+  /** Danh sách tiện ích đồng bộ gửi về → máy chủ đọc như data.json của tiện ích → hiện bảng. */
+  const importSynced = async (lists: SyncedList[]) => {
+    setBusy(true);
+    setError('');
+    try {
+      const form = new FormData();
+      for (const list of lists) {
+        const data = { source: 'so-sach-extension', items: list.rows.map((row) => ({ kind: list.kind, row })) };
+        form.append(list.kind, new File([JSON.stringify(data)], `dong_bo_${list.kind}.json`, { type: 'application/json' }));
+        // File XML từng hóa đơn → máy chủ bóc tách y như khi kéo file .zip / .xml vào thẻ Hóa đơn điện tử.
+        for (const xml of list.xmls) {
+          const bytes = Uint8Array.from(atob(xml.base64), (c) => c.charCodeAt(0));
+          form.append(list.kind, new File([bytes], xml.name, { type: /\.zip$/i.test(xml.name) ? 'application/zip' : 'application/xml' }));
+        }
+      }
+      const synced = (await api.post<PortalJob>('/tax-portal/import', form)).data;
+      setJob(synced);
+      // Tự động tải luôn PDF gốc (nếu có hóa đơn có mã tra cứu).
+      if (synced.invoices.some((invoice) => invoice.extra?.lookupCode)) { setPdfAuto(true); setPdfOpen(true); }
+    } catch (requestError) {
+      setError(await errorMessage(requestError, 'Không đọc được danh sách hóa đơn vừa đồng bộ.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const summary = useMemo(() => {
     const invoices = job?.invoices || [];
     const by = (kind: Kind) => invoices.filter((invoice) => invoice.kind === kind);
@@ -132,13 +166,21 @@ export function InvoicePortalPage({ onHome }: { onHome: () => void }) {
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-2.5 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
             <div className="brand-mark"><ReceiptText size={20} /></div>
-            <div className="font-bold tracking-tight text-slate-900">Sổ Sách <span className="font-normal text-slate-400">· Hóa đơn điện tử</span></div>
+            <div className="font-bold tracking-tight text-slate-900">Sổ Sách <span className="font-normal text-slate-400">· {sync ? 'Đồng bộ hóa đơn (thử nghiệm)' : 'Hóa đơn điện tử'}</span></div>
           </div>
           <button className="button button-ghost" onClick={onHome} type="button"><LayoutGrid size={15} /> Trang chủ</button>
         </div>
       </header>
 
       <div className="mx-auto max-w-7xl space-y-5 px-4 pt-6 sm:px-6 lg:px-8">
+        {sync && (
+          <>
+            <PortalSyncBar onSynced={importSynced} />
+            {busy && <div className="flex items-center justify-center gap-2 text-sm text-slate-600"><span className="spinner spinner-dark" /> Đang đọc hóa đơn…</div>}
+            {error && <div className="error-banner" role="alert">{error}</div>}
+          </>
+        )}
+        {!sync && (<>
         {/* ---- Cách lấy hóa đơn ---- */}
         <section className="card">
           <p className="eyebrow">CÁCH LẤY HÓA ĐƠN</p>
@@ -162,6 +204,7 @@ export function InvoicePortalPage({ onHome }: { onHome: () => void }) {
           {busy && <div className="mt-3 flex items-center justify-center gap-2 text-sm text-slate-600"><span className="spinner spinner-dark" /> Đang đọc hóa đơn…</div>}
           {error && <div className="error-banner mt-3" role="alert">{error}</div>}
         </section>
+        </>)}
 
         {/* ---- Kết quả ---- */}
         {job && job.invoices.length > 0 && (
@@ -177,9 +220,16 @@ export function InvoicePortalPage({ onHome }: { onHome: () => void }) {
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
-                <button className="button button-primary" onClick={() => void downloadGet(`/tax-portal/sync/${job.id}/excel`, 'Bang_ke_hoa_don.xlsx').catch(async (e) => setError(await errorMessage(e, 'Không tải được bảng kê.')))} type="button">
-                  <ArrowDownToLine size={15} /> Bảng kê Excel
-                </button>
+                {(['purchase', 'sold'] as const).filter((kind) => summary[kind].count > 0).map((kind) => (
+                  <button key={kind} className="button button-primary" title="49 cột theo mẫu mua_chi_tiet / ban_chi_tiet: mỗi dòng hàng 1 dòng" onClick={() => void downloadGet(`/tax-portal/sync/${job.id}/detail/${kind}`, `${kind === 'purchase' ? 'mua' : 'ban'}_chi_tiet.xlsx`).catch(async (e) => setError(await errorMessage(e, 'Không tải được file chi tiết.')))} type="button">
+                    <ArrowDownToLine size={15} /> Chi tiết {kind === 'purchase' ? 'mua vào' : 'bán ra'} (.xlsx)
+                  </button>
+                ))}
+                {sync && (
+                  <button className="button button-primary" title="Thử nghiệm: lấy PDF bản gốc từ trang tra cứu của nhà cung cấp hóa đơn (MISA, M-Invoice) theo mã tra cứu" onClick={() => { setPdfAuto(false); setPdfOpen(true); }} type="button">
+                    <FileArchive size={15} /> Tải PDF gốc hàng loạt
+                  </button>
+                )}
                 {job.xmlCount > 0 && (
                   <button className="button button-secondary" onClick={() => void downloadGet(`/tax-portal/sync/${job.id}/xml`, 'Hoa_don_XML.zip').catch(async (e) => setError(await errorMessage(e, 'Không tải được XML.')))} type="button">
                     <ArrowDownToLine size={15} /> {job.xmlCount} file XML (.zip)
@@ -235,6 +285,7 @@ export function InvoicePortalPage({ onHome }: { onHome: () => void }) {
         {job && !job.invoices.length && <div className="notice-banner">File không có hóa đơn nào.</div>}
       </div>
       {selected && <InvoiceDetailModal invoice={selected} onClose={() => setSelected(null)} />}
+      {pdfOpen && job && <PdfBatchPanel invoices={job.invoices} autoStart={pdfAuto} onClose={() => { setPdfOpen(false); setPdfAuto(false); }} />}
     </main>
   );
 }

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { LogOut, X } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
-import { useAuth } from '../lib/auth';
+import { ROLE_LABELS, useAuth } from '../lib/auth';
 import { PasswordInput } from './PasswordInput';
 
 /** Tài khoản của tôi: đổi mật khẩu, đăng xuất các thiết bị khác. */
@@ -55,7 +55,7 @@ export function AccountPanel({ onClose }: { onClose: () => void }) {
           <div>
             <p className="eyebrow">TÀI KHOẢN CỦA TÔI</p>
             <h2>{user?.name || user?.email}</h2>
-            <p className="muted mt-1">{user?.email} · {user?.role === 'ADMIN' ? 'Quản trị viên' : 'Người dùng'}</p>
+            <p className="muted mt-1">{user?.email} · {user ? ROLE_LABELS[user.role] : ''}</p>
           </div>
           <button className="icon-button" onClick={onClose} aria-label="Đóng" type="button"><X size={18} /></button>
         </div>

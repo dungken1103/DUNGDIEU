@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, KeyRound, LogOut, ScrollText, Users } from 'lucide-react';
+import { ChevronDown, KeyRound, LogOut, ScrollText, ShieldCheck, Users } from 'lucide-react';
 
 interface UserMenuProps {
   name: string;
   email: string;
   isAdmin: boolean;
+  /** Admin hoặc quản lý → có mục Phân quyền công ty. */
+  isStaff: boolean;
+  onAccess: () => void;
   onAccount: () => void;
   onUsers: () => void;
   onAudit: () => void;
@@ -12,7 +15,7 @@ interface UserMenuProps {
 }
 
 /** Nút tài khoản ở góc phải header: gom Tài khoản / Người dùng / Nhật ký / Đăng xuất vào một menu. */
-export function UserMenu({ name, email, isAdmin, onAccount, onUsers, onAudit, onLogout }: UserMenuProps) {
+export function UserMenu({ name, email, isAdmin, isStaff, onAccess, onAccount, onUsers, onAudit, onLogout }: UserMenuProps) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -40,7 +43,7 @@ export function UserMenu({ name, email, isAdmin, onAccount, onUsers, onAudit, on
       <button className="user-chip" onClick={() => setOpen(!open)} aria-haspopup="menu" aria-expanded={open} title={email} type="button">
         <span className="user-avatar">{(name || email).trim().charAt(0).toUpperCase()}</span>
         <span className="max-w-40 truncate">{name || email}</span>
-        {isAdmin && <span className="badge badge-info">Admin</span>}
+        {isAdmin ? <span className="badge badge-info">Admin</span> : isStaff && <span className="badge badge-info">Quản lý</span>}
         <ChevronDown size={14} className="text-slate-400" />
       </button>
       {open && (
@@ -50,11 +53,12 @@ export function UserMenu({ name, email, isAdmin, onAccount, onUsers, onAudit, on
             <div className="truncate text-xs text-slate-500">{email}</div>
           </div>
           {item(<KeyRound size={15} />, 'Tài khoản & đổi mật khẩu', onAccount)}
-          {isAdmin && (
+          {isStaff && (
             <>
               <div className="menu-label">Quản trị</div>
-              {item(<Users size={15} />, 'Người dùng', onUsers)}
-              {item(<ScrollText size={15} />, 'Nhật ký thao tác', onAudit)}
+              {item(<ShieldCheck size={15} />, 'Phân quyền công ty', onAccess)}
+              {isAdmin && item(<Users size={15} />, 'Người dùng', onUsers)}
+              {isAdmin && item(<ScrollText size={15} />, 'Nhật ký thao tác', onAudit)}
             </>
           )}
           <div className="my-1 border-t border-slate-100" />

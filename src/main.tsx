@@ -8,7 +8,7 @@ import { AuthProvider, useAuth } from './lib/auth';
 import './styles.css';
 
 /** Màn hình theo địa chỉ: #/sao-ke = sao kê → MISA; còn lại = trang chủ (F5 vẫn giữ đúng màn hình). */
-const HASH_BY_MODULE: Record<ModuleId, string> = { statement: '#/sao-ke', invoices: '#/hoa-don' };
+const HASH_BY_MODULE: Record<ModuleId, string> = { statement: '#/sao-ke', invoices: '#/hoa-don', invoiceSync: '#/dong-bo-hoa-don' };
 const moduleFromHash = (): ModuleId | 'home' =>
   (Object.entries(HASH_BY_MODULE).find(([, hash]) => hash === window.location.hash)?.[0] as ModuleId | undefined) || 'home';
 
@@ -41,6 +41,7 @@ function Root() {
     <>
       {screen === 'home' && <HomePage onOpen={go} />}
       {screen === 'invoices' && <InvoicePortalPage onHome={() => go('home')} />}
+      {screen === 'invoiceSync' && <InvoicePortalPage key="sync" onHome={() => go('home')} sync />}
       {statementMounted && (
         <div hidden={screen !== 'statement'}>
           <App onHome={() => go('home')} />

@@ -28,6 +28,7 @@ export interface InvoiceExtraView {
   exchangeRate?: number | null;
   providerTaxCode?: string;
   lookupCode?: string;
+  lookupUrl?: string;
   secretCode?: string;
   signerName?: string;
   listNo?: string;

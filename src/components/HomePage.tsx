@@ -1,12 +1,13 @@
 import { useState } from 'react';
-import { ArrowRight, FileSpreadsheet, Landmark, ReceiptText } from 'lucide-react';
+import { ArrowRight, FileSpreadsheet, Landmark, ReceiptText, RefreshCw } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import { AccountPanel } from './AccountPanel';
 import { AuditPanel } from './AuditPanel';
 import { UserMenu } from './UserMenu';
 import { UsersPanel } from './UsersPanel';
+import { CompanyAccessPanel } from './CompanyAccessPanel';
 
-export type ModuleId = 'statement' | 'invoices';
+export type ModuleId = 'statement' | 'invoices' | 'invoiceSync';
 
 interface Tile {
   id: ModuleId;
@@ -15,6 +16,7 @@ interface Tile {
   features: string[];
   icon: React.ReactNode;
   ready: boolean;
+  beta?: boolean;
 }
 
 const TILES: Tile[] = [
@@ -40,12 +42,26 @@ const TILES: Tile[] = [
     icon: <ReceiptText size={26} />,
     ready: true,
   },
+  {
+    id: 'invoiceSync',
+    title: 'Đồng bộ hóa đơn từ cổng thuế',
+    description: 'Nhập MST, mật khẩu cổng thuế ngay trên web, chọn ngày, bấm Đồng bộ — tiện ích tự đăng nhập, tự điền captcha, lấy hóa đơn về.',
+    features: [
+      'Không phải mở trang hoadondientu.gdt.gov.vn',
+      'Tự điền captcha, mật khẩu không lưu',
+      'Mua vào / bán ra / cả hai theo khoảng ngày',
+      'Cần cài tiện ích extension-sync (bản thử)',
+    ],
+    icon: <RefreshCw size={26} />,
+    ready: true,
+    beta: true,
+  },
 ];
 
 /** Trang chủ: các ô chức năng của công cụ. */
 export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
-  const { user, isAdmin, logout } = useAuth();
-  const [panel, setPanel] = useState<'account' | 'users' | 'audit' | null>(null);
+  const { user, isAdmin, isStaff, logout } = useAuth();
+  const [panel, setPanel] = useState<'account' | 'users' | 'audit' | 'access' | null>(null);
 
   return (
     <main className="min-h-screen pb-12">
@@ -59,6 +75,8 @@ export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
             name={user?.name || ''}
             email={user?.email || ''}
             isAdmin={isAdmin}
+            isStaff={isStaff}
+            onAccess={() => setPanel('access')}
             onAccount={() => setPanel('account')}
             onUsers={() => setPanel('users')}
             onAudit={() => setPanel('audit')}
@@ -82,7 +100,7 @@ export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="home-tile-icon">{tile.icon}</div>
-                {tile.ready ? <span className="badge badge-ok">Đang dùng</span> : <span className="badge badge-neutral">Đang phát triển</span>}
+                {tile.beta ? <span className="badge badge-warn">Thử nghiệm</span> : tile.ready ? <span className="badge badge-ok">Đang dùng</span> : <span className="badge badge-neutral">Đang phát triển</span>}
               </div>
               <h2 className="mt-4 text-lg font-bold text-slate-900">{tile.title}</h2>
               <p className="muted mt-1 text-sm">{tile.description}</p>
@@ -100,6 +118,7 @@ export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
       {panel === 'account' && <AccountPanel onClose={() => setPanel(null)} />}
       {panel === 'users' && isAdmin && <UsersPanel onClose={() => setPanel(null)} />}
       {panel === 'audit' && isAdmin && <AuditPanel onClose={() => setPanel(null)} />}
+      {panel === 'access' && isStaff && <CompanyAccessPanel onClose={() => setPanel(null)} />}
     </main>
   );
 }

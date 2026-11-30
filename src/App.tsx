@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, Building2, Cloud, CloudOff, Landmark, LoaderCirc
 import { AccountPanel } from './components/AccountPanel';
 import { AuditPanel } from './components/AuditPanel';
 import { UsersPanel } from './components/UsersPanel';
+import { CompanyAccessPanel } from './components/CompanyAccessPanel';
 import { useAuth } from './lib/auth';
 import { AliasSuggestionsPanel } from './components/AliasSuggestionsPanel';
 import { CompanyPanel, type LedgerKind } from './components/CompanyPanel';
@@ -102,8 +103,9 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   const [rulesOpen, setRulesOpen] = useState(false);
   const [usersOpen, setUsersOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
+  const [accessOpen, setAccessOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
-  const { user, isAdmin, logout } = useAuth();
+  const { user, isAdmin, isStaff, logout } = useAuth();
 
   const [statementFiles, setStatementFiles] = useState<UploadFile[]>([]);
   const [extractedFiles, setExtractedFiles] = useState<UploadFile[]>([]);
@@ -426,15 +428,19 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
     return () => clearTimeout(timer);
   }, [company]);
 
-  const withCompany = async (action: (current: Company) => Promise<Company>, failure: string) => {
-    if (!company) return;
+  /** Trả về '' nếu thành công, ngược lại là câu báo lỗi (để chỗ gọi hiện ngay cạnh nút bấm). */
+  const withCompany = async (action: (current: Company) => Promise<Company>, failure: string): Promise<string> => {
+    if (!company) return 'Chưa chọn công ty.';
     setCompanyBusy(true);
     setError('');
     try {
       setCompany(await action(company));
-      await refreshCompanies();
+      await refreshCompanies().catch(() => undefined);
+      return '';
     } catch (requestError) {
-      setError(await errorMessage(requestError, failure));
+      const text = await errorMessage(requestError, failure);
+      setError(text);
+      return text;
     } finally {
       setCompanyBusy(false);
     }
@@ -519,8 +525,9 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   };
 
   const saveRules = async (rules: AccountingRule[]) => {
-    await withCompany(async (current) => (await api.put<Company>(`/companies/${current.id}/rules`, { rules })).data, 'Không lưu được quy tắc.');
-    setRulesOpen(false);
+    const failed = await withCompany(async (current) => (await api.put<Company>(`/companies/${current.id}/rules`, { rules })).data, 'Không lưu được quy tắc.');
+    if (!failed) setRulesOpen(false);
+    return failed;
   };
 
   /** Lưu đối tượng mới vào danh mục công ty (bỏ qua mã đã có). */
@@ -742,6 +749,8 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
               name={user?.name || ''}
               email={user?.email || ''}
               isAdmin={isAdmin}
+              isStaff={isStaff}
+              onAccess={() => setAccessOpen(true)}
               onAccount={() => setAccountOpen(true)}
               onUsers={() => setUsersOpen(true)}
               onAudit={() => setAuditOpen(true)}
@@ -772,7 +781,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
                 suggestedName={statements[0]?.header.accountName || ''}
                 busy={companyBusy}
                 onSelect={selectCompany}
-                onCreate={createCompany}
+                onCreate={isStaff ? createCompany : undefined}
                 onImportCatalog={importCatalog}
                 onImportLedger={importLedger}
                 onImportBankAccounts={importBankAccounts}
@@ -891,7 +900,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
                 />
               )}
               {company && (
-                <RulesEditor inline rules={company.rules} saving={companyBusy} onSave={(rules) => void saveRules(rules)} transactions={transactions} seed={ruleSeed} />
+                <RulesEditor inline rules={company.rules} saving={companyBusy} onSave={saveRules} transactions={transactions} seed={ruleSeed} />
               )}
             </>
           )}
@@ -1002,6 +1011,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
       <ImagePreviewModal file={preview?.file} page={preview?.page} onClose={() => setPreview(undefined)} />
       {usersOpen && isAdmin && <UsersPanel onClose={() => setUsersOpen(false)} />}
       {auditOpen && isAdmin && <AuditPanel onClose={() => setAuditOpen(false)} />}
+      {accessOpen && isStaff && <CompanyAccessPanel onClose={() => { setAccessOpen(false); void refreshCompanies(); }} />}
       {accountOpen && <AccountPanel onClose={() => setAccountOpen(false)} />}
       {rulesOpen && company && (
         <RulesEditor rules={company.rules} saving={companyBusy} onSave={saveRules} onClose={() => setRulesOpen(false)} />

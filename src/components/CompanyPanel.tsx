@@ -13,7 +13,8 @@ interface CompanyPanelProps {
   suggestedName: string;
   busy: boolean;
   onSelect: (id: string) => void;
-  onCreate: (name: string) => void;
+  /** Bỏ trống → ẩn nút "Công ty mới" (chỉ admin / quản lý được thêm công ty). */
+  onCreate?: (name: string) => void;
   onImportCatalog: (kind: ObjectKind, file: File) => void;
   onImportLedger: (kind: LedgerKind, file: File) => void;
   onImportBankAccounts: (file: File) => void;
@@ -166,13 +167,16 @@ export function CompanyPanel({
         {creating ? (
           <>
             <input className="text-input min-w-64" value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="Tên công ty" autoFocus />
-            <button className="button button-primary" disabled={!newName.trim() || busy} onClick={() => { onCreate(newName); setCreating(false); }} type="button">Tạo</button>
+            <button className="button button-primary" disabled={!newName.trim() || busy} onClick={() => { onCreate?.(newName); setCreating(false); }} type="button">Tạo</button>
             <button className="button button-ghost" onClick={() => setCreating(false)} type="button">Hủy</button>
           </>
         ) : (
-          <button className="button button-ghost" onClick={() => setCreating(true)} type="button"><Plus size={14} /> Công ty mới</button>
+          onCreate && <button className="button button-ghost" onClick={() => setCreating(true)} type="button"><Plus size={14} /> Công ty mới</button>
         )}
       </div>
+      {!onCreate && !companies.length && (
+        <p className="mt-2 text-sm text-amber-700">Bạn chưa được phân công ty nào. Nhờ quản lý hoặc quản trị viên phân quyền công ty cho tài khoản của bạn.</p>
+      )}
       {company && lastEdit && (
         <p className="mt-2 text-xs text-slate-500" title={lastEdit.summary}>
           Sửa lần cuối: <b>{lastEdit.userEmail || '—'}</b> lúc {new Date(lastEdit.at).toLocaleString('vi-VN')} — {lastEdit.summary}

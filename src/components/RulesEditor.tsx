@@ -12,7 +12,8 @@ import { newId } from '../lib/id';
 interface RulesEditorProps {
   rules: AccountingRule[];
   saving: boolean;
-  onSave: (rules: AccountingRule[]) => void;
+  /** Trả về '' khi lưu được, ngược lại là câu báo lỗi (hiện ngay dưới bảng). */
+  onSave: (rules: AccountingRule[]) => Promise<string> | string | void;
   /** Chế độ hộp thoại (tab Công ty). Bỏ trống khi hiển thị ngay trong trang (inline). */
   onClose?: () => void;
   /** Hiển thị ngay trong tab Hạch toán, thu gọn / mở được. */
@@ -229,8 +230,18 @@ export function RulesEditor({ rules, saving, onSave, onClose, inline = false, tr
       {message && <div className={`mt-2 text-xs ${message.error ? 'text-rose-700' : 'text-emerald-700'}`}>{message.text}</div>}
     </>
   );
+  const save = async () => {
+    const kept = draft.filter(isFilled);
+    setMessage(null);
+    try {
+      const failed = await onSave(kept);
+      setMessage(failed ? { error: true, text: `Chưa lưu được: ${failed}` } : { error: false, text: `Đã lưu ${kept.length.toLocaleString('vi-VN')} quy tắc.` });
+    } catch (error) {
+      setMessage({ error: true, text: `Chưa lưu được: ${error instanceof Error ? error.message : String(error)}` });
+    }
+  };
   const saveButton = (
-    <button className="button button-primary" disabled={saving || (inline && !dirty)} onClick={() => onSave(draft.filter(isFilled))} type="button">
+    <button className="button button-primary" disabled={saving || (inline && !dirty)} onClick={() => void save()} type="button">
       {saving ? 'Đang lưu…' : 'Lưu & áp dụng'}
     </button>
   );

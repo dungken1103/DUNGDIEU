@@ -2,7 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import axios from 'axios';
 import { api, AUTH_EXPIRED_EVENT } from './api';
 
-export type UserRole = 'ADMIN' | 'USER';
+export type UserRole = 'ADMIN' | 'MANAGER' | 'USER';
+export const ROLE_LABELS: Record<UserRole, string> = { ADMIN: 'Quản trị viên', MANAGER: 'Quản lý', USER: 'Người dùng' };
 export type UserStatus = 'PENDING' | 'ACTIVE' | 'DISABLED';
 
 export interface User {
@@ -25,6 +26,8 @@ interface AuthState {
   /** undefined = đang kiểm tra phiên; null = chưa đăng nhập. */
   user: User | null | undefined;
   isAdmin: boolean;
+  /** Admin hoặc quản lý: thấy mọi công ty, thêm công ty, phân quyền công ty. */
+  isStaff: boolean;
   setUser: (user: User | null) => void;
   refresh: () => Promise<void>;
   logout: () => Promise<void>;
@@ -58,7 +61,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   return (
-    <AuthContext.Provider value={{ user, isAdmin: user?.role === 'ADMIN' && user.status === 'ACTIVE', setUser, refresh, logout }}>
+    <AuthContext.Provider value={{ user, isAdmin: user?.role === 'ADMIN' && user.status === 'ACTIVE', isStaff: (user?.role === 'ADMIN' || user?.role === 'MANAGER') && user.status === 'ACTIVE', setUser, refresh, logout }}>
       {children}
     </AuthContext.Provider>
   );
