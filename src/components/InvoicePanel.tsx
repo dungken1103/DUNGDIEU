@@ -1,9 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { Link2, Link2Off, RefreshCw } from 'lucide-react';
 import type { Invoice, Transaction } from '../types/transaction';
 import { directionOf } from '../lib/accounting';
 import { candidateTransactions } from '../lib/invoices';
 import { formatMoney } from '../lib/text';
+import { ExcelFilterCell, ExcelFilterStatus } from './ExcelFilter';
+import { useExcelFilter } from '../lib/excelFilter';
+import { ExpandableText } from './ExpandableText';
 
 interface InvoicePanelProps {
   invoices: Invoice[];
@@ -52,6 +55,19 @@ export function InvoicePanel({ invoices, transactions, errors, onChange, onAutoM
   };
 
   const matched = invoices.filter((invoice) => linkedTo.has(invoice.id)).length;
+  // Lọc theo từng cột.
+  const invoiceValues = useCallback((invoice: Invoice): Record<string, unknown> => ({
+    number: `${invoice.invoiceNo || ''} ${invoice.invoiceSeries || ''}`,
+    date: invoice.invoiceDate,
+    seller: `${invoice.sellerName || ''} ${invoice.sellerTaxCode || ''}`,
+    before: invoice.amountBeforeTax,
+    vat: invoice.vatAmount,
+    total: invoice.totalAmount,
+    source: `${invoice.source === 'XML' ? 'XML' : 'AI đọc'} ${invoice.fileName}${invoice.uncertainFields.length || invoice.notes.length ? ' cần kiểm tra' : ''}`,
+    link: linkedTo.get(invoice.id) ? `Đã ghép STT ${linkedTo.get(invoice.id)!.stt} ${linkedTo.get(invoice.id)!.transaction.transactionDate}` : 'Chưa ghép',
+  }), [linkedTo]);
+  const excel = useExcelFilter(invoiceValues);
+  const shownInvoices = useMemo(() => excel.apply(invoices), [excel, invoices]);
 
   return (
     <section className="card overflow-hidden p-0">
@@ -72,15 +88,21 @@ export function InvoicePanel({ invoices, transactions, errors, onChange, onAutoM
         {errors.map((error) => <div className="error-banner mt-3" key={error}>{error}</div>)}
         {linkError && <div className="error-banner mt-3">{linkError}</div>}
       </div>
+      <div className="px-5"><ExcelFilterStatus state={excel} shown={shownInvoices.length} total={invoices.length} /></div>
       <div className="table-scroll">
         <table className="transaction-table">
           <thead>
             <tr>
               <th>Số HĐ</th><th>Ngày</th><th>Người bán</th><th className="text-right">Trước thuế</th><th className="text-right">Thuế</th><th className="text-right">Tổng</th><th>Nguồn</th><th>Giao dịch chi</th>
             </tr>
+            <tr>
+              {['number', 'date', 'seller', 'before', 'vat', 'total', 'source', 'link'].map((name) => (
+                <ExcelFilterCell key={name} name={name} rows={invoices} state={excel} />
+              ))}
+            </tr>
           </thead>
           <tbody>
-            {invoices.map((invoice) => {
+            {shownInvoices.map((invoice) => {
               const link = linkedTo.get(invoice.id);
               const candidates = link ? [] : candidateTransactions(transactions, [invoice]);
               const uncertain = invoice.uncertainFields.length > 0 || invoice.notes.length > 0;
@@ -88,7 +110,7 @@ export function InvoicePanel({ invoices, transactions, errors, onChange, onAutoM
                 <tr key={invoice.id} className={uncertain ? 'row-uncertain' : ''}>
                   <td className="font-medium">{invoice.invoiceNo || <span className="text-rose-500">chưa đọc</span>}<div className="muted text-[10px]">{invoice.invoiceSeries}</div></td>
                   <td className="whitespace-nowrap">{invoice.invoiceDate || '—'}</td>
-                  <td className="max-w-64"><div className="truncate" title={invoice.sellerName || ''}>{invoice.sellerName || '—'}</div><div className="muted text-[10px]">MST {invoice.sellerTaxCode || '?'}{invoice.vatRate !== null ? ` · ${invoice.vatRate}%` : ''}</div></td>
+                  <td className="max-w-64"><ExpandableText text={invoice.sellerName || '—'} /><div className="muted text-[10px]">MST {invoice.sellerTaxCode || '?'}{invoice.vatRate !== null ? ` · ${invoice.vatRate}%` : ''}</div></td>
                   <td className="text-right">{invoice.amountBeforeTax === null ? '—' : formatMoney(invoice.amountBeforeTax)}</td>
                   <td className="text-right">{invoice.vatAmount === null ? '—' : formatMoney(invoice.vatAmount)}</td>
                   <td className="text-right font-semibold">{invoice.totalAmount === null ? '—' : formatMoney(invoice.totalAmount)}</td>

@@ -1,7 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
-import { ShieldCheck, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { KeyRound, LogOut, Pencil, ShieldCheck, Trash2, UserPlus, X } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
 import { useAuth, type User, type UserRole, type UserStatus } from '../lib/auth';
+import { PasswordInput } from './PasswordInput';
+import { matchesSearch } from '../lib/text';
+import { SearchInput } from './SearchInput';
+import { ExcelFilterCell, ExcelFilterStatus } from './ExcelFilter';
+import { useExcelFilter } from '../lib/excelFilter';
 
 const STATUS_BADGE: Record<UserStatus, [string, string]> = {
   PENDING: ['Chờ duyệt', 'badge-warn'],
@@ -9,13 +14,34 @@ const STATUS_BADGE: Record<UserStatus, [string, string]> = {
   DISABLED: ['Đã khóa', 'badge-error'],
 };
 
-/** Admin: duyệt tài khoản mới, khóa / mở khóa, cấp quyền admin, xóa. */
+/** Thao tác đang mở trên một dòng (nhập tên mới / mật khẩu mới / xác nhận xóa). */
+type RowAction = { id: number; kind: 'rename' | 'password' | 'delete'; value: string } | null;
+
+const PASSWORD_HINT = 'Ít nhất 8 ký tự, có cả chữ và số.';
+
+/** Admin: tạo tài khoản, duyệt, khóa / mở khóa, phân quyền, đổi tên, đặt lại mật khẩu, buộc đăng xuất, xóa. */
 export function UsersPanel({ onClose }: { onClose: () => void }) {
   const { user: me } = useAuth();
   const [users, setUsers] = useState<User[]>([]);
+  const [query, setQuery] = useState('');
+  const userValues = useCallback((user: User): Record<string, unknown> => ({
+    email: user.email,
+    name: user.name,
+    method: [user.hasPassword && 'Mật khẩu', user.hasGoogle && 'Google'].filter(Boolean).join(', '),
+    role: user.role === 'ADMIN' ? 'Quản trị viên' : 'Người dùng',
+    status: STATUS_BADGE[user.status][0],
+    sessions: user.activeSessions || 0,
+    lastLogin: user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString('vi-VN') : '',
+  }), []);
+  const excel = useExcelFilter(userValues);
+  const searchedUsers = users.filter((user) => matchesSearch(query, user.name, user.email, user.role === 'ADMIN' ? 'quản trị admin' : 'người dùng', user.status === 'ACTIVE' ? 'hoạt động' : user.status === 'PENDING' ? 'chờ duyệt' : 'đã khóa'));
+  const shownUsers = excel.apply(searchedUsers);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
+  const [notice, setNotice] = useState('');
+  const [action, setAction] = useState<RowAction>(null);
+  const [creating, setCreating] = useState(false);
+  const [draft, setDraft] = useState({ email: '', name: '', password: '', role: 'USER' as UserRole });
 
   const load = useCallback(async () => {
     try {
@@ -27,76 +53,178 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
 
   useEffect(() => void load(), [load]);
 
-  const run = async (request: () => Promise<{ data: User[] }>, failure: string) => {
+  const run = async (request: () => Promise<{ data: User[] }>, failure: string, success = '') => {
     setBusy(true);
     setError('');
+    setNotice('');
     try {
       setUsers((await request()).data);
+      setAction(null);
+      if (success) setNotice(success);
+      return true;
     } catch (requestError) {
       setError(await errorMessage(requestError, failure));
+      return false;
     } finally {
       setBusy(false);
-      setConfirmDelete(null);
     }
   };
 
-  const update = (id: number, patch: { role?: UserRole; status?: UserStatus }) =>
+  const update = (id: number, patch: { role?: UserRole; status?: UserStatus; name?: string }) =>
     run(() => api.patch<User[]>(`/auth/users/${id}`, patch), 'Không cập nhật được người dùng.');
+
+  const create = async (event: FormEvent) => {
+    event.preventDefault();
+    const ok = await run(() => api.post<User[]>('/auth/users', draft), 'Không tạo được tài khoản.', `Đã tạo tài khoản ${draft.email}.`);
+    if (ok) {
+      setDraft({ email: '', name: '', password: '', role: 'USER' });
+      setCreating(false);
+    }
+  };
+
+  const confirmAction = () => {
+    if (!action) return;
+    const target = users.find((item) => item.id === action.id);
+    if (action.kind === 'rename') void update(action.id, { name: action.value });
+    if (action.kind === 'password') {
+      void run(() => api.patch<User[]>(`/auth/users/${action.id}/password`, { newPassword: action.value }), 'Không đặt lại được mật khẩu.',
+        `Đã đặt lại mật khẩu cho ${target?.email}. Người đó đã bị đăng xuất khỏi mọi thiết bị.`);
+    }
+    if (action.kind === 'delete') void run(() => api.delete<User[]>(`/auth/users/${action.id}`), 'Không xóa được người dùng.', `Đã xóa ${target?.email}.`);
+  };
 
   const pending = users.filter((user) => user.status === 'PENDING').length;
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true">
-      <section className="card max-h-[90vh] w-full max-w-4xl overflow-y-auto">
+      <section className="card max-h-[90vh] w-full max-w-6xl overflow-y-auto">
         <div className="section-heading">
           <div>
             <p className="eyebrow">QUẢN TRỊ</p>
             <h2>Người dùng {pending > 0 && <span className="badge badge-warn">{pending} chờ duyệt</span>}</h2>
-            <p className="muted mt-1">Tài khoản mới đăng ký phải được duyệt mới dùng được. Khóa tài khoản sẽ đăng xuất người đó ngay.</p>
+            <p className="muted mt-1">
+              Tài khoản tự đăng ký phải được duyệt mới dùng được. Khóa, đặt lại mật khẩu hoặc buộc đăng xuất sẽ đăng xuất người đó khỏi mọi thiết bị ngay.
+            </p>
           </div>
-          <button className="icon-button" onClick={onClose} aria-label="Đóng" type="button"><X size={18} /></button>
+          <div className="flex items-center gap-2">
+            <button className="button button-primary" onClick={() => setCreating(!creating)} type="button"><UserPlus size={14} /> Tạo tài khoản</button>
+            <button className="icon-button" onClick={onClose} aria-label="Đóng" type="button"><X size={18} /></button>
+          </div>
         </div>
+
+        {creating && (
+          <form className="option-group mt-4 grid grid-cols-1 gap-2 sm:grid-cols-5" onSubmit={create}>
+            <input className="text-input" type="email" required placeholder="Email" value={draft.email} onChange={(event) => setDraft({ ...draft, email: event.target.value })} />
+            <input className="text-input" placeholder="Họ tên" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
+            <PasswordInput className="text-input" required placeholder="Mật khẩu" title={PASSWORD_HINT} autoComplete="new-password" value={draft.password} onChange={(event) => setDraft({ ...draft, password: event.target.value })} />
+            <select className="cell-select" value={draft.role} onChange={(event) => setDraft({ ...draft, role: event.target.value as UserRole })}>
+              <option value="USER">Người dùng</option>
+              <option value="ADMIN">Quản trị viên</option>
+            </select>
+            <button className="button button-primary" disabled={busy} type="submit">Tạo (dùng được ngay)</button>
+            <p className="muted text-xs sm:col-span-5">{PASSWORD_HINT} Gửi mật khẩu cho người dùng qua kênh riêng; họ nên tự đổi sau lần đăng nhập đầu.</p>
+          </form>
+        )}
+
         {error && <div className="error-banner mt-3" role="alert">{error}</div>}
+        {notice && <div className="notice-banner mt-3" role="status">{notice}</div>}
+
+        {users.length > 5 && (
+          <SearchInput className="mt-4 w-full sm:w-96" value={query} onChange={setQuery} placeholder="Tìm theo tên, email, quyền, trạng thái…"
+            count={searchedUsers.length} total={users.length} />
+        )}
+        <ExcelFilterStatus state={excel} shown={shownUsers.length} total={searchedUsers.length} />
         <div className="table-scroll mt-4">
           <table className="transaction-table">
             <thead>
-              <tr><th>Email</th><th>Họ tên</th><th>Đăng nhập bằng</th><th>Quyền</th><th>Trạng thái</th><th>Lần đăng nhập cuối</th><th /></tr>
+              <tr><th>Email</th><th>Họ tên</th><th>Đăng nhập bằng</th><th>Quyền</th><th>Trạng thái</th><th>Đang đăng nhập</th><th>Lần đăng nhập cuối</th><th /></tr>
+              <tr>
+                {['email', 'name', 'method', 'role', 'status', 'sessions', 'lastLogin', ''].map((name, index) => (
+                  <ExcelFilterCell key={index} name={name || undefined} rows={searchedUsers} state={excel} />
+                ))}
+              </tr>
             </thead>
             <tbody>
-              {users.map((user) => {
+              {shownUsers.map((user) => {
                 const self = user.id === me?.id;
+                const locked = self || !!user.isEnvAdmin;
                 const [statusLabel, statusClass] = STATUS_BADGE[user.status];
+                const editing = action?.id === user.id ? action : null;
                 return (
                   <tr key={user.id}>
-                    <td className="font-medium text-slate-700">{user.email}{self && <span className="muted"> (bạn)</span>}</td>
+                    <td className="font-medium text-slate-700">
+                      {user.email}
+                      {self && <span className="muted"> (bạn)</span>}
+                      {user.isEnvAdmin && <span className="badge badge-info ml-1" title="Khai báo trong backend/.env — sửa trong .env">.env</span>}
+                    </td>
                     <td>{user.name}</td>
                     <td className="text-xs">{[user.hasPassword && 'Mật khẩu', user.hasGoogle && 'Google'].filter(Boolean).join(', ')}</td>
                     <td>
-                      <select className="cell-select" value={user.role} disabled={busy || self} onChange={(event) => void update(user.id, { role: event.target.value as UserRole })}>
+                      <select className="cell-select" value={user.role} disabled={busy || locked} onChange={(event) => void update(user.id, { role: event.target.value as UserRole })}>
                         <option value="USER">Người dùng</option>
                         <option value="ADMIN">Quản trị viên</option>
                       </select>
                     </td>
                     <td><span className={`badge ${statusClass}`}>{statusLabel}</span></td>
+                    <td className="text-xs">{user.activeSessions ? `${user.activeSessions} thiết bị` : '—'}</td>
                     <td className="whitespace-nowrap text-xs">{user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString('vi-VN') : '—'}</td>
                     <td className="whitespace-nowrap">
-                      {!self && (
+                      {editing ? (
                         <div className="flex items-center gap-1">
-                          {user.status !== 'ACTIVE' && (
+                          {editing.kind === 'delete' ? (
+                            <span className="text-xs text-rose-700">Xóa vĩnh viễn {user.email}?</span>
+                          ) : editing.kind === 'password' ? (
+                            <PasswordInput
+                              className="text-input w-44"
+                              autoFocus
+                              autoComplete="new-password"
+                              placeholder="Mật khẩu mới"
+                              title={PASSWORD_HINT}
+                              value={editing.value}
+                              onChange={(event) => setAction({ ...editing, value: event.target.value })}
+                              onKeyDown={(event) => { if (event.key === 'Enter') confirmAction(); if (event.key === 'Escape') setAction(null); }}
+                            />
+                          ) : (
+                            <input
+                              className="text-input w-44"
+                              autoFocus
+                              autoComplete="off"
+                              placeholder="Tên mới"
+                              value={editing.value}
+                              onChange={(event) => setAction({ ...editing, value: event.target.value })}
+                              onKeyDown={(event) => { if (event.key === 'Enter') confirmAction(); if (event.key === 'Escape') setAction(null); }}
+                            />
+                          )}
+                          <button className={`button ${editing.kind === 'delete' ? 'button-ghost text-rose-700' : 'button-primary'}`} disabled={busy || (editing.kind !== 'delete' && !editing.value.trim())} onClick={confirmAction} type="button">
+                            {editing.kind === 'delete' ? 'Xác nhận xóa' : 'Lưu'}
+                          </button>
+                          <button className="button button-ghost" onClick={() => setAction(null)} type="button">Hủy</button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1">
+                          {!locked && user.status !== 'ACTIVE' && (
                             <button className="button button-primary" disabled={busy} onClick={() => void update(user.id, { status: 'ACTIVE' })} type="button">
                               <ShieldCheck size={14} /> {user.status === 'PENDING' ? 'Duyệt' : 'Mở khóa'}
                             </button>
                           )}
-                          {user.status !== 'DISABLED' && (
+                          {!locked && user.status !== 'DISABLED' && (
                             <button className="button button-ghost" disabled={busy} onClick={() => void update(user.id, { status: 'DISABLED' })} type="button">Khóa</button>
                           )}
-                          {confirmDelete === user.id ? (
+                          <button className="icon-button" disabled={busy} onClick={() => setAction({ id: user.id, kind: 'rename', value: user.name })} title="Đổi tên" type="button"><Pencil size={15} /></button>
+                          {!locked && (
                             <>
-                              <button className="button button-ghost text-rose-700" disabled={busy} onClick={() => void run(() => api.delete<User[]>(`/auth/users/${user.id}`), 'Không xóa được người dùng.')} type="button">Xác nhận xóa</button>
-                              <button className="button button-ghost" onClick={() => setConfirmDelete(null)} type="button">Hủy</button>
+                              <button className="icon-button" disabled={busy} onClick={() => setAction({ id: user.id, kind: 'password', value: '' })} title="Đặt lại mật khẩu" type="button"><KeyRound size={15} /></button>
+                              <button
+                                className="icon-button"
+                                disabled={busy || !user.activeSessions}
+                                onClick={() => void run(() => api.post<User[]>(`/auth/users/${user.id}/logout`), 'Không đăng xuất được.', `Đã đăng xuất ${user.email} khỏi mọi thiết bị.`)}
+                                title="Buộc đăng xuất mọi thiết bị"
+                                type="button"
+                              >
+                                <LogOut size={15} />
+                              </button>
+                              <button className="icon-button danger-icon" disabled={busy} onClick={() => setAction({ id: user.id, kind: 'delete', value: '' })} title="Xóa tài khoản" type="button"><Trash2 size={15} /></button>
                             </>
-                          ) : (
-                            <button className="icon-button danger-icon" disabled={busy} onClick={() => setConfirmDelete(user.id)} title="Xóa tài khoản" type="button"><Trash2 size={15} /></button>
                           )}
                         </div>
                       )}

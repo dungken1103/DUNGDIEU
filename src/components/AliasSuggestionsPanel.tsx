@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, ChevronDown, Sparkles, X } from 'lucide-react';
 import { suggestAliases, type AliasSuggestion } from '../lib/aliasSuggest';
 import type { Company, Transaction } from '../types/transaction';
+import { ExpandableText } from './ExpandableText';
+import { ExcelFilterCell, ExcelFilterStatus } from './ExcelFilter';
+import { useExcelFilter } from '../lib/excelFilter';
 
 interface AliasSuggestionsPanelProps {
   transactions: Transaction[];
@@ -63,6 +66,21 @@ export function AliasSuggestionsPanel({ transactions, company, ownNames, busy, o
     [company],
   );
   const chosenName = (item: AliasSuggestion) => choice[item.token] ?? (item.confident ? item.candidates[0].name : '');
+  // Lọc kiểu Excel theo từng cột.
+  const suggestionValues = useCallback((item: AliasSuggestion): Record<string, unknown> => {
+    const name = choice[item.token] ?? (item.confident ? item.candidates[0].name : '');
+    const candidate = item.candidates.find((entry) => entry.name === name);
+    return {
+      token: item.token,
+      count: item.count,
+      direction: item.direction === 'OUT' ? 'chi' : item.direction === 'IN' ? 'thu' : 'thu/chi',
+      examples: item.examples,
+      name,
+      basis: candidate ? candidate.reasons.join('; ') : '',
+    };
+  }, [choice]);
+  const excel = useExcelFilter(suggestionValues);
+  const shownSuggestions = excel.apply(visible);
   const confident = visible.filter((item) => item.confident && chosenName(item));
 
   const ignore = (token: string) => {
@@ -106,20 +124,26 @@ export function AliasSuggestionsPanel({ transactions, company, ownNames, busy, o
           <datalist id="alias-name-options">
             {nameOptions.map((name) => <option key={name} value={name} />)}
           </datalist>
+          <ExcelFilterStatus state={excel} shown={shownSuggestions.length} total={visible.length} />
           <div className="table-scroll mt-4">
             <table className="transaction-table">
               <thead>
                 <tr><th>Viết tắt</th><th>Số dòng</th><th>Ví dụ diễn giải</th><th>Là đơn vị nào</th><th>Căn cứ</th><th /></tr>
+                <tr>
+                  {['token', 'count', 'examples', 'name', 'basis', ''].map((name, index) => (
+                    <ExcelFilterCell key={index} name={name || undefined} rows={visible} state={excel} />
+                  ))}
+                </tr>
               </thead>
               <tbody>
-                {visible.map((item) => {
+                {shownSuggestions.map((item) => {
                   const name = chosenName(item);
                   const candidate = item.candidates.find((entry) => entry.name === name);
                   return (
                     <tr key={item.token} className={item.confident ? '' : 'row-uncertain'}>
                       <td className="font-mono font-semibold text-slate-700">{item.token}</td>
                       <td className="whitespace-nowrap">{item.count} {item.direction === 'OUT' ? 'chi' : item.direction === 'IN' ? 'thu' : 'thu/chi'}</td>
-                      <td className="max-w-64"><div className="truncate-2 text-xs" title={item.examples.join('\n')}>{item.examples[0]}</div></td>
+                      <td className="max-w-64"><ExpandableText className="text-xs" text={item.examples.join(' • ')} lines={2} /></td>
                       <td className="min-w-72">
                         <input
                           className="text-input w-full"

@@ -6,6 +6,8 @@ const SURNAMES = new Set([
   'DUONG', 'LY', 'CAO', 'DINH', 'TRINH', 'LAM', 'MAI', 'TO', 'TA', 'HA', 'LUONG', 'LUU', 'DOAN', 'KIEU',
   'THAI', 'CHU', 'PHUNG', 'TONG', 'QUACH', 'LA', 'VUONG', 'TRUONG', 'TRIEU', 'KHUONG', 'NGHIEM', 'TANG',
   'THAN', 'DIEP', 'LUC', 'MAC', 'VIEN', 'HAN', 'KHUC', 'LO', 'HUA', 'TIEU', 'NONG', 'QUAN',
+  // Không thêm DAO (đào tạo), NINH (Bắc Ninh), PHI (phí), CHAU (châu Á): dễ nhận nhầm từ thường thành họ.
+  'DAM', 'BACH', 'THACH', 'KHUAT',
 ]);
 /** Từ đánh dấu tên tổ chức trong cụm chữ IN HOA. */
 const COMPANY_MARKERS = new Set(['CTY', 'CONG', 'CTCP', 'TNHH', 'DNTN', 'TCTY', 'NGAN', 'HTX', 'TRUONG', 'BENH']);
@@ -15,6 +17,15 @@ const MARKER_NEXT_WORDS: Record<string, Set<string>> = {
   TRUONG: new Set(['DAI', 'CAO', 'TRUNG', 'THPT', 'THCS', 'TIEU', 'MAM', 'MN', 'DH', 'CD']),
   BENH: new Set(['VIEN']),
 };
+/**
+ * Chuyển khoản quét QR: tên người chuyển đứng cuối sau "QR - " ("…220349.QR - DAO SY BAU"), không cần họ nằm trong danh sách.
+ * Chỉ nhận cụm IN HOA từ hai chữ trở lên, để không ăn cả nội dung kiểu "… Chuyen tien".
+ */
+const qrPayerOf = (description: string) => {
+  const name = /(?:^|[^A-Z0-9])QR\s*-\s*(.+?)\s*$/i.exec(description)?.[1].trim();
+  return name && name === name.toUpperCase() && /^[A-Z]+( [A-Z]+)+$/.test(stripDiacritics(name)) ? name : undefined;
+};
+
 const isMarkerAt = (normalized: string[], index: number) =>
   COMPANY_MARKERS.has(normalized[index]) &&
   (!MARKER_NEXT_WORDS[normalized[index]] || MARKER_NEXT_WORDS[normalized[index]].has(normalized[index + 1]));
@@ -92,7 +103,7 @@ const toOwnKeys = (ownNames: string[]) =>
 /**
  * Tên đối tượng trong diễn giải, ưu tiên:
  * 1. Mẫu chuyển khoản VCB "CT tu <TK> <NGƯỜI CHUYỂN> toi <TK> <NGƯỜI NHẬN>" (tiền vào lấy người chuyển, tiền ra lấy người nhận);
- * 2. Trường "BO:<tên>" (SHB/Napas);
+ * 2. Trường "BO:<tên>" (SHB/Napas); tên sau "QR - " ở cuối (chuyển khoản quét QR);
  * 3. Cụm chữ IN HOA là tên công ty hoặc tên người.
  * Loại bỏ tên chính chủ tài khoản.
  */
@@ -105,6 +116,8 @@ export function extractObjectName(description: string, direction: 'IN' | 'OUT', 
   }
   const beneficiary = /BO:\s*([^.]+?)\s*\.\s*Remark/i.exec(description);
   if (beneficiary && !isOwnName(beneficiary[1], ownKeys)) return beneficiary[1].trim();
+  const qrPayer = qrPayerOf(description);
+  if (qrPayer && !isOwnName(qrPayer, ownKeys)) return qrPayer;
 
   for (const run of uppercaseRuns(description)) {
     const name = nameFromRun(run);
@@ -141,6 +154,7 @@ export function extractAllNames(description: string, ownNames: string[]): string
     add(transfer[2]);
   }
   add(/BO:\s*([^.]+?)\s*\.\s*Remark/i.exec(description)?.[1]);
+  add(qrPayerOf(description));
   for (const run of uppercaseRuns(description)) {
     // Một cụm IN HOA có thể chứa cả tên người đứng trước tên công ty ("NGUYEN VAN A CONG TY X").
     const normalized = run.map((token) => normalizeText(token));
@@ -165,6 +179,7 @@ interface IndexedObject {
 export interface CatalogIndex {
   customers: IndexedObject[];
   suppliers: IndexedObject[];
+  employees: IndexedObject[];
   codes: Set<string>;
   byCode: Map<string, CatalogObject>;
 }
@@ -172,16 +187,31 @@ export interface CatalogIndex {
 export function buildCatalogIndex(company: Company | null): CatalogIndex {
   const index = (objects: CatalogObject[]) =>
     objects.map((object) => ({ object, nameKey: nameKey(object.name), codeKey: nameKey(object.code) }));
-  const all = company ? [...company.customers, ...company.suppliers] : [];
+  const all = company ? [...company.customers, ...company.suppliers, ...(company.employees || [])] : [];
   return {
     customers: index(company?.customers || []),
     suppliers: index(company?.suppliers || []),
+    employees: index(company?.employees || []),
     codes: new Set(all.map((object) => object.code.toUpperCase())),
     byCode: new Map(all.map((object) => [object.code.toUpperCase(), object])),
   };
 }
 
 const unique = (codes: string[]) => [...new Set(codes)];
+
+/** Mã đối tượng là mã trong danh sách nhân viên. */
+export const isEmployeeCode = (code: string | undefined, index: CatalogIndex) =>
+  !!code && index.employees.some((item) => item.object.code.toUpperCase() === code.trim().toUpperCase());
+
+/** Nhân viên có tên (khớp chính xác, bỏ dấu) trong các tên của diễn giải; nhiều nhân viên khác nhau → null. */
+export function findEmployee(names: string[], index: CatalogIndex): CatalogObject | null {
+  const found = new Map<string, CatalogObject>();
+  for (const name of names) {
+    const key = nameKey(name);
+    for (const item of index.employees) if (item.nameKey === key) found.set(item.object.code, item.object);
+  }
+  return found.size === 1 ? [...found.values()][0] : null;
+}
 
 /** Khớp tên với danh mục: khớp chính xác trước, sau đó khớp một phần (tên dài ≥ 8 ký tự). */
 export function matchObject(
@@ -197,6 +227,9 @@ export function matchObject(
     const exact = unique(list.filter((item) => item.nameKey === key || item.codeKey === key).map((item) => item.object.code));
     if (exact.length) return { status: exact.length === 1 ? 'MATCHED' : 'AMBIGUOUS', codes: exact };
   }
+  // Nhân viên: chỉ khớp chính xác, xét sau khách hàng / nhà cung cấp.
+  const employee = unique(index.employees.filter((item) => item.nameKey === key || item.codeKey === key).map((item) => item.object.code));
+  if (employee.length) return { status: employee.length === 1 ? 'MATCHED' : 'AMBIGUOUS', codes: employee };
   if (key.length >= 8) {
     for (const list of lists) {
       const partial = unique(

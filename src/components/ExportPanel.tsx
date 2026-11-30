@@ -2,7 +2,7 @@ import { ArrowDownToLine, FileArchive, FileSpreadsheet, ShieldAlert } from 'luci
 import type { Issue, NumberingSettings } from '../types/transaction';
 import type { VoucherBuild } from '../lib/vouchers';
 
-export type ExportKind = 'receipts' | 'payments' | 'new-objects' | 'statement' | 'all';
+export type ExportKind = 'receipts' | 'payments' | 'cash-receipts' | 'cash-payments' | 'new-objects' | 'statement' | 'all';
 
 interface ExportPanelProps {
   numbering: NumberingSettings;
@@ -33,6 +33,8 @@ export function ExportPanel({
 }: ExportPanelProps) {
   const receiptNumbers = build ? uniqueNumbers(build.receipts) : [];
   const paymentNumbers = build ? uniqueNumbers(build.payments) : [];
+  const cashReceiptNumbers = build ? uniqueNumbers(build.cashReceipts) : [];
+  const cashPaymentNumbers = build ? uniqueNumbers(build.cashPayments) : [];
   const blocked = blockingIssues.length > 0 && !override;
   const change = (patch: Partial<NumberingSettings>) => onNumberingChange({ ...numbering, ...patch });
 
@@ -40,7 +42,7 @@ export function ExportPanel({
     <section className="card">
       <div className="section-heading">
         <div>
-          <p className="eyebrow">BƯỚC 4</p>
+          <p className="eyebrow">XUẤT FILE</p>
           <h2>Xuất file import (mẫu MISA)</h2>
           <p className="muted mt-1">Tiền vào → Phiếu thu tiền gửi (PT), tiền ra → Phiếu chi tiền gửi (UNC). Một giao dịch = một số chứng từ.</p>
         </div>
@@ -77,6 +79,20 @@ export function ExportPanel({
             <strong>{paymentNumbers.length} <small>chứng từ · {build.payments.length} dòng</small></strong>
             <small className="muted">{paymentNumbers.length ? `${paymentNumbers[0]} → ${paymentNumbers[paymentNumbers.length - 1]}` : '—'}</small>
           </div>
+          {build.cashReceipts.length > 0 && (
+            <div className="stat-card">
+              <span>Phiếu thu tiền mặt</span>
+              <strong>{cashReceiptNumbers.length} <small>chứng từ · {build.cashReceipts.length} dòng</small></strong>
+              <small className="muted">{cashReceiptNumbers[0]} → {cashReceiptNumbers[cashReceiptNumbers.length - 1]}</small>
+            </div>
+          )}
+          {build.cashPayments.length > 0 && (
+            <div className="stat-card">
+              <span>Phiếu chi tiền mặt</span>
+              <strong>{cashPaymentNumbers.length} <small>chứng từ · {build.cashPayments.length} dòng</small></strong>
+              <small className="muted">{cashPaymentNumbers[0]} → {cashPaymentNumbers[cashPaymentNumbers.length - 1]}</small>
+            </div>
+          )}
           <div className="stat-card">
             <span>Đối tượng mới sẽ thêm vào danh mục</span>
             <strong>{newObjectCount}</strong>
@@ -120,10 +136,29 @@ export function ExportPanel({
             <FileSpreadsheet size={16} /> Sao kê chi tiết
           </button>
           <button className="button button-primary" disabled={blocked || !build?.receipts.length || exporting !== null} onClick={() => onExport('receipts')} type="button">
-            <ArrowDownToLine size={16} /> {exporting === 'receipts' ? 'Đang xuất…' : 'Phiếu thu'}
+            <ArrowDownToLine size={16} /> {exporting === 'receipts' ? 'Đang xuất…' : 'Phiếu thu tiền gửi'}
           </button>
           <button className="button button-primary" disabled={blocked || !build?.payments.length || exporting !== null} onClick={() => onExport('payments')} type="button">
-            <ArrowDownToLine size={16} /> {exporting === 'payments' ? 'Đang xuất…' : 'Phiếu chi'}
+            <ArrowDownToLine size={16} /> {exporting === 'payments' ? 'Đang xuất…' : 'Phiếu chi tiền gửi'}
+          </button>
+          {/* Luôn hiện để người dùng biết có loại phiếu này; chưa có giao dịch thì mờ kèm lý do. */}
+          <button
+            className="button button-primary"
+            disabled={blocked || !build?.cashReceipts.length || exporting !== null}
+            onClick={() => onExport('cash-receipts')}
+            title={build?.cashReceipts.length ? '' : 'Chưa có giao dịch nào: khoản chi cho nhân viên (cần nhập danh sách nhân viên) hoặc quy tắc đặt loại phiếu "Phiếu thu tiền mặt".'}
+            type="button"
+          >
+            <ArrowDownToLine size={16} /> {exporting === 'cash-receipts' ? 'Đang xuất…' : `Phiếu thu tiền mặt${build?.cashReceipts.length ? '' : ' (0)'}`}
+          </button>
+          <button
+            className="button button-primary"
+            disabled={blocked || !build?.cashPayments.length || exporting !== null}
+            onClick={() => onExport('cash-payments')}
+            title={build?.cashPayments.length ? '' : 'Chưa có giao dịch nào: cần quy tắc đặt loại phiếu "Phiếu chi tiền mặt" (vd nộp quỹ).'}
+            type="button"
+          >
+            <ArrowDownToLine size={16} /> {exporting === 'cash-payments' ? 'Đang xuất…' : `Phiếu chi tiền mặt${build?.cashPayments.length ? '' : ' (0)'}`}
           </button>
           <button className="button button-primary" disabled={exporting !== null} onClick={() => onExport('all')} type="button"
             title={blocked ? 'Còn lỗi chưa xử lý: file .zip sẽ không có Phiếu thu / Phiếu chi' : 'Sao kê chi tiết, Phiếu thu, Phiếu chi, Đối tượng mới trong một file .zip'}>

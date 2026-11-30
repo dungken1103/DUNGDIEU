@@ -1,7 +1,19 @@
 import type { Accounting, AccountingRule, CatalogObject, Company, Transaction } from '../types/transaction';
-import { assignDayAmount, describeLedgerMatch, formatDayAmount, matchIncoming, matchLedger } from './ledger';
-import { buildCatalogIndex, extractObjectName, generateObjectCode, matchObject } from './objects';
+import { allDayAmountMatches, assignDayAmount, describeLedgerMatch, formatDayAmount, matchIncoming, matchLedger } from './ledger';
+import { buildCatalogIndex, extractAllNames, extractObjectName, findEmployee, generateObjectCode, isEmployeeCode, matchObject } from './objects';
 import { nameKey, normalizeText } from './text';
+
+/** TK tiền mặt mặc định cho Phiếu thu / chi tiền mặt. */
+export const CASH_ACCOUNT = '1111';
+
+/** Từ khóa loại trừ (trong danh sách `a|b|c`) khớp với diễn giải; không khớp → undefined. So không dấu, không phân biệt hoa thường. */
+export function excludeKeywordOf(transaction: Transaction, keywords: string | undefined) {
+  const description = normalizeText(transaction.description);
+  return (keywords || '')
+    .split('|')
+    .map((keyword) => keyword.trim())
+    .find((keyword) => keyword && description.includes(normalizeText(keyword)));
+}
 
 export const directionOf = (transaction: Transaction): 'IN' | 'OUT' =>
   (transaction.creditAmount || 0) > 0 ? 'IN' : 'OUT';
@@ -9,16 +21,18 @@ export const directionOf = (transaction: Transaction): 'IN' | 'OUT' =>
 export const amountOf = (transaction: Transaction) =>
   directionOf(transaction) === 'IN' ? transaction.creditAmount || 0 : transaction.debitAmount || 0;
 
+/**
+ * Quy tắc áp dụng cho một giao dịch: quy tắc có từ khóa đầu tiên khớp (theo thứ tự); không có thì quy tắc mặc định
+ * (từ khóa trống) đầu tiên đúng chiều tiền.
+ */
 export function findRule(transaction: Transaction, rules: AccountingRule[]): AccountingRule | undefined {
   const direction = directionOf(transaction);
   const description = normalizeText(transaction.description);
-  return rules.find(
-    (rule) =>
-      (rule.direction === 'ANY' || rule.direction === direction) &&
-      rule.keyword
-        .split('|')
-        .map((keyword) => normalizeText(keyword))
-        .some((keyword) => keyword && description.includes(keyword)),
+  const sameDirection = (rule: AccountingRule) => rule.direction === 'ANY' || rule.direction === direction;
+  const keywordsOf = (rule: AccountingRule) => (rule.keyword || '').split('|').map((keyword) => normalizeText(keyword)).filter(Boolean);
+  return (
+    rules.find((rule) => sameDirection(rule) && keywordsOf(rule).some((keyword) => description.includes(keyword))) ||
+    rules.find((rule) => sameDirection(rule) && !keywordsOf(rule).length)
   );
 }
 
@@ -39,8 +53,8 @@ const emptyAccounting = (): Accounting => ({
  * tài khoản ngân hàng theo cài đặt, tài khoản đối ứng theo quy tắc. Không ghi đè trường đã sửa tay.
  * Tên không có trong danh mục được cấp mã mới (cùng tên → cùng mã).
  */
-export function suggestAccounting(transactions: Transaction[], company: Company | null, ownNames: string[]): Transaction[] {
-  if (!company) return transactions;
+/** Chuẩn bị dữ liệu dùng chung (danh mục, ghép số tiền + ngày) rồi trả hàm gợi ý cho từng dòng — gọi lần lượt theo thứ tự. */
+function prepareSuggest(transactions: Transaction[], company: Company, ownNames: string[]) {
   const index = buildCatalogIndex(company);
   const takenCodes = new Set(index.codes);
   const newCodeByName = new Map<string, string>();
@@ -53,13 +67,21 @@ export function suggestAccounting(transactions: Transaction[], company: Company 
 
   const dayAmount = assignDayAmount(transactions, company, ownNames);
   const incomingMatches = matchIncoming(transactions, company, ownNames, dayAmount);
+  const ledgerCodes = ledgerCodeIndex(company);
 
-  return transactions.map((transaction) => {
+  return (transaction: Transaction): Transaction => {
     const previous = transaction.accounting || emptyAccounting();
     const next: Accounting = { ...previous, manual: { ...previous.manual }, invoiceIds: [...previous.invoiceIds] };
     const direction = directionOf(transaction);
     const rule = findRule(transaction, company.rules);
     next.ruleId = rule?.id;
+    // Loại phiếu người dùng tự chuyển (nút tiền gửi ↔ tiền mặt) thắng quy tắc.
+    if (!next.manual.voucherType) next.voucherType = rule?.voucherType && rule.voucherType !== 'AUTO' ? rule.voucherType : undefined;
+    // Loại trừ khỏi phiếu thu / chi theo từ khóa của công ty (người dùng bấm tay thì giữ lựa chọn của người dùng).
+    if (!next.manual.excluded) {
+      next.excludedBy = excludeKeywordOf(transaction, company.settings.excludeKeywords);
+      next.excluded = !!next.excludedBy;
+    }
     next.sameDayAmountObject = direction === 'IN' ? formatDayAmount(dayAmount.get(transaction.id)?.candidates || []) || undefined : undefined;
 
     if (!next.manual.object) {
@@ -102,6 +124,14 @@ export function suggestAccounting(transactions: Transaction[], company: Company 
       /** Gán đối tượng theo tên: có trong danh mục → mã đó; nhiều đối tượng khác tên → chọn; chưa có → mã mới (cùng tên cùng mã). */
       const assignByName = (name: string, matchedStatus: 'MATCHED' | 'LEDGER') => {
         next.objectName = name;
+        // Khớp sổ bán / mua hàng mà sổ có cột mã → xuất phiếu bằng mã trong sổ (không ghi tên).
+        const ledgerCode = matchedStatus === 'LEDGER' ? ledgerCodes.codeOf(name, direction) : '';
+        if (ledgerCode) {
+          next.objectCode = ledgerCode;
+          next.objectStatus = 'LEDGER';
+          next.exportName = undefined;
+          return;
+        }
         const result = codeFor(name);
         if ('candidates' in result) {
           next.objectCode = '';
@@ -113,8 +143,40 @@ export function suggestAccounting(transactions: Transaction[], company: Company 
         }
       };
 
-      if (incomingMatch) {
+      /** Mã duy nhất trong sổ của các tên khớp (khớp theo tên / số HĐ / viết tắt, không tính chỉ trùng số tiền); '' nếu không có hoặc nhiều mã. */
+      const ledgerUniqueCode = (() => {
+        if (!ledger || ledger.via === 'AMOUNT') return '';
+        const found = [ledger.name, ...ledger.alternatives].map((name) => ledgerCodes.codeOf(name, direction));
+        const distinct = new Set(found);
+        return distinct.size === 1 && found[0] ? found[0] : '';
+      })();
+
+      // Quy tắc "mã đối tượng lấy từ danh sách nhân viên": người chuyển là nhân viên → mã nhân viên, thắng mọi cách ghép khác.
+      const employee = rule?.objectSource === 'EMPLOYEE' ? findEmployee(extractAllNames(transaction.description, ownNames), index) : null;
+      if (employee) {
+        next.objectName = employee.name;
+        next.objectCode = employee.code;
+        next.objectStatus = 'RULE';
+        next.exportName = undefined;
+        next.ledgerRef = `Nhân viên ${employee.code} (theo quy tắc "${rule!.keyword}")`;
+      } else if (rule?.objectSource === 'EMPLOYEE') {
+        // Người chuyển không có trong danh sách nhân viên → để trống đối tượng (không ghép theo sổ / danh mục),
+        // giao dịch vẫn xuất vào loại phiếu của quy tắc (vd Phiếu chi tiền mặt).
+        next.objectName = '';
+        next.objectCode = '';
+        next.objectStatus = 'NONE';
+        next.exportName = undefined;
+        next.ledgerRef = `Không có nhân viên trùng tên người chuyển (quy tắc "${rule.keyword}") — để trống đối tượng`;
+      } else if (incomingMatch) {
         assignByName(incomingMatch.name, 'LEDGER');
+      } else if (ledgerUniqueCode) {
+        // Khớp tên trong sổ bán / mua hàng và tất cả tên khớp cùng một mã trong sổ (vd khách lẻ "KL"):
+        // mã trong sổ thắng mã danh mục.
+        next.objectName = ledger!.name;
+        next.objectCode = ledgerUniqueCode;
+        next.objectStatus = 'LEDGER';
+        next.candidates = [];
+        next.exportName = undefined;
       } else if (describedMatch && describedMatch.status !== 'NONE' && !('candidates' in codeFor(described))) {
         assignByName(described, 'MATCHED');
       } else if (ledgerSure) {
@@ -122,13 +184,23 @@ export function suggestAccounting(transactions: Transaction[], company: Company 
       } else if (ledger) {
         // Chỉ trùng số tiền (chế độ gợi ý) hoặc sổ có nhiều tên chi tiết khác nhau: để người dùng chọn.
         const options = [ledger.name, ...ledger.alternatives].flatMap((name) => {
+          const ledgerCode = ledgerCodes.codeOf(name, direction);
+          if (ledgerCode) return [ledgerCode];
           const result = codeFor(name);
           return 'candidates' in result ? result.candidates : [result.code];
         });
+        const distinct = [...new Set(options.filter(Boolean))];
         next.objectName = ledger.name;
-        next.objectCode = '';
-        next.objectStatus = 'AMBIGUOUS';
-        next.candidates = [...new Set(options.filter(Boolean))];
+        if (distinct.length === 1 && ledger.via !== 'AMOUNT') {
+          // Sổ ghi nhiều tên chi tiết khác nhau nhưng tất cả cùng một mã (vd khách lẻ "KL") → lấy luôn mã đó.
+          next.objectCode = distinct[0];
+          next.objectStatus = 'LEDGER';
+          next.candidates = [];
+        } else {
+          next.objectCode = '';
+          next.objectStatus = 'AMBIGUOUS';
+          next.candidates = distinct;
+        }
       } else if (described) {
         assignByName(described, 'MATCHED');
       } else if (rule?.objectCode) {
@@ -138,28 +210,118 @@ export function suggestAccounting(transactions: Transaction[], company: Company 
         next.objectCode = '';
         next.objectStatus = 'NONE';
       }
+      // Đã khớp khách hàng / NCC trong sổ (tên xuất file) mà sổ có mã → xuất phiếu bằng mã trong sổ, không ghi tên.
+      const exportCode = next.exportName ? ledgerCodes.codeOf(next.exportName, direction) : '';
+      if (exportCode) {
+        next.objectName = next.exportName!;
+        next.objectCode = exportCode;
+        next.objectStatus = 'LEDGER';
+        next.candidates = [];
+        next.exportName = undefined;
+      }
     }
 
-    const defaults = direction === 'IN'
-      ? { debit: bankAccount, credit: '' }
-      : { debit: '', credit: bankAccount };
+    // Chi từ ngân hàng cho nhân viên: đối tượng đã chọn trùng tên một nhân viên (kể cả khi danh mục NCC cũng có người cùng tên),
+    // hoặc chưa có đối tượng mà diễn giải có tên đúng một nhân viên → dùng mã nhân viên.
+    if (direction === 'OUT' && !next.manual.object && !isEmployeeCode(next.objectCode, index)) {
+      const names = next.objectCode ? [next.objectName, next.exportName || ''].filter(Boolean) : extractAllNames(transaction.description, ownNames);
+      const employee = findEmployee(names, index);
+      if (employee) {
+        next.exportName = undefined;
+        next.objectName = employee.name;
+        next.objectCode = employee.code;
+        next.objectStatus = 'MATCHED';
+        next.candidates = [];
+      }
+    }
+    // Đối tượng là nhân viên (và quy tắc không ép loại phiếu) → không xuất Phiếu chi tiền gửi mà xuất Phiếu thu tiền mặt.
+    if (direction === 'OUT' && !next.voucherType && isEmployeeCode(next.objectCode, index)) {
+      next.voucherType = 'CASH_RECEIPT';
+      const note = `Chuyển tiền cho nhân viên ${next.objectCode} → Phiếu thu tiền mặt`;
+      next.ledgerRef = next.ledgerRef ? `${next.ledgerRef} · ${note}` : note;
+    }
+
+    const allMatches = direction === 'IN' ? allDayAmountMatches(transaction, company) : [];
+    next.sameDayAmountAll = allMatches.length ? allMatches : undefined;
+
+    // TK mặc định theo loại phiếu sẽ xuất. Phiếu tiền gửi ép loại: thu → Nợ TK ngân hàng, chi → Có TK ngân hàng.
+    // Phiếu tiền mặt (vd nộp quỹ vào ngân hàng): phía ngân hàng theo chiều tiền, phía còn lại là TK tiền mặt.
+    const cash = next.voucherType === 'CASH_RECEIPT' || next.voucherType === 'CASH_PAYMENT';
+    const asReceipt = next.voucherType && !cash ? next.voucherType === 'RECEIPT' : direction === 'IN';
+    const defaults = asReceipt
+      ? { debit: bankAccount, credit: cash ? CASH_ACCOUNT : '' }
+      : { debit: cash ? CASH_ACCOUNT : '', credit: bankAccount };
     if (!next.manual.debitAccount) next.debitAccount = rule?.debitAccount || defaults.debit;
     if (!next.manual.creditAccount) next.creditAccount = rule?.creditAccount || defaults.credit;
     if (!next.manual.reason) next.reason = rule?.reason || '';
 
     return { ...transaction, accounting: next };
-  });
+  };
+}
+
+export function suggestAccounting(transactions: Transaction[], company: Company | null, ownNames: string[]): Transaction[] {
+  if (!company) return transactions;
+  return transactions.map(prepareSuggest(transactions, company, ownNames));
+}
+
+/**
+ * Như suggestAccounting nhưng chạy từng đợt, nhả cho trình duyệt vẽ lại giữa các đợt: vài nghìn dòng không làm treo trang
+ * ("Trang không phản hồi"). Kết quả giống hệt bản chạy một lần. onProgress(đã xong, tổng).
+ */
+export async function suggestAccountingAsync(
+  transactions: Transaction[],
+  company: Company | null,
+  ownNames: string[],
+  onProgress?: (done: number, total: number) => void,
+): Promise<Transaction[]> {
+  if (!company) return transactions;
+  const suggestRow = prepareSuggest(transactions, company, ownNames);
+  const result: Transaction[] = [];
+  const BATCH = 150;
+  for (let start = 0; start < transactions.length; start += BATCH) {
+    for (const transaction of transactions.slice(start, start + BATCH)) result.push(suggestRow(transaction));
+    onProgress?.(result.length, transactions.length);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  return result;
+}
+
+/**
+ * Mã khách hàng / NCC theo tên trong sổ bán / mua hàng (file có cột mã). So theo nameKey (bỏ dấu, rút gọn loại hình);
+ * khoản thu tra sổ bán hàng trước, khoản chi tra sổ mua hàng trước.
+ */
+export function ledgerCodeIndex(company: Company) {
+  const build = (entries: Company['sales']) => {
+    const map = new Map<string, string>();
+    for (const entry of entries) {
+      const code = entry.code?.trim();
+      if (code && !map.has(nameKey(entry.name))) map.set(nameKey(entry.name), code);
+    }
+    return map;
+  };
+  const sales = build(company.sales || []);
+  const purchases = build(company.purchases || []);
+  const all = new Set([...sales.values(), ...purchases.values()].map((code) => code.toUpperCase()));
+  return {
+    codeOf: (name: string, direction: 'IN' | 'OUT') => {
+      const key = nameKey(name);
+      return (direction === 'IN' ? sales.get(key) ?? purchases.get(key) : purchases.get(key) ?? sales.get(key)) || '';
+    },
+    /** Mã đã có trong phần mềm (lấy từ sổ) — không phải đối tượng mới. */
+    has: (code: string) => all.has(code.trim().toUpperCase()),
+  };
 }
 
 /** Đối tượng cần thêm vào danh mục: mã tự sinh (NEW) hoặc mã người dùng gõ chưa có trong danh mục. */
 export function collectNewObjects(transactions: Transaction[], company: Company | null): CatalogObject[] {
   if (!company) return [];
   const index = buildCatalogIndex(company);
+  const ledgerCodes = ledgerCodeIndex(company);
   const result = new Map<string, CatalogObject>();
   for (const transaction of transactions) {
     const accounting = transaction.accounting;
     const code = accounting?.objectCode?.trim();
-    if (!accounting || !code || index.codes.has(code.toUpperCase()) || result.has(code.toUpperCase())) continue;
+    if (!accounting || !code || index.codes.has(code.toUpperCase()) || ledgerCodes.has(code) || result.has(code.toUpperCase())) continue;
     result.set(code.toUpperCase(), {
       code,
       name: accounting.objectName || code,

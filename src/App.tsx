@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CircleCheck, Landmark, LogOut, Pause, Play, RotateCcw, Sparkles, UserRound, Users, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Building2, Cloud, CloudOff, Landmark, LoaderCircle, Pause, Play, RotateCcw, Save, X, LayoutGrid } from 'lucide-react';
+import { AccountPanel } from './components/AccountPanel';
+import { AuditPanel } from './components/AuditPanel';
 import { UsersPanel } from './components/UsersPanel';
 import { useAuth } from './lib/auth';
 import { AliasSuggestionsPanel } from './components/AliasSuggestionsPanel';
@@ -11,11 +13,13 @@ import { KeysPanel } from './components/KeysPanel';
 import { LedgerReportPanel } from './components/LedgerReportPanel';
 import { ReconciliationPanel } from './components/ReconciliationPanel';
 import { RulesEditor } from './components/RulesEditor';
-import { SessionsPanel, type SaveState, type SessionIssue, type SessionSummary } from './components/SessionsPanel';
+import { UserMenu } from './components/UserMenu';
+import { StepNav, type Step, type StepId } from './components/StepNav';
+import { SessionsPanel, sessionTitle, type SaveState, type SessionIssue, type SessionSummary } from './components/SessionsPanel';
 import { TransactionTable } from './components/TransactionTable';
 import { UploadZone, isInvoiceFile, isStatementFile, type UploadFile } from './components/UploadZone';
 import { api, downloadFile, errorMessage } from './lib/api';
-import { collectNewObjects, suggestAccounting } from './lib/accounting';
+import { collectNewObjects, suggestAccounting, suggestAccountingAsync } from './lib/accounting';
 import { autoMatchInvoices } from './lib/invoices';
 import { CATEGORIES, categoryOf } from './lib/categories';
 import { reconcile } from './lib/reconcile';
@@ -56,18 +60,49 @@ interface SessionData {
 const defaultSessionName = (files: StatementFile[]) => {
   const header = files[0]?.header;
   const period = [files[0]?.header.periodFrom, files[files.length - 1]?.header.periodTo].filter(Boolean).join(' – ');
-  return [header?.accountName || files[0]?.name || 'Sao kê', period].filter(Boolean).join(' · ');
+  const distinct = (values: (string | null | undefined)[]) => [...new Set(values.map((value) => (value || '').trim()).filter(Boolean))];
+  // Tên công ty · kỳ sao kê · TK số tài khoản (mỗi chi nhánh là một ngân hàng riêng nên không ghi chi nhánh)
+  return sessionTitle({
+    name: [header?.accountName || files[0]?.name || 'Sao kê', period].filter(Boolean).join(' · '),
+    accountNumbers: distinct(files.map((file) => file.header.accountNumber)),
+  });
 };
 const LAST_COMPANY_KEY = 'lastCompanyId';
 
+/**
+ * Quy tắc điền sẵn từ một dòng giao dịch: chiều tiền theo dòng, từ khóa = phần chữ của diễn giải (bỏ mã tham chiếu ở đầu,
+ * vd "MBBIZ6052149884.050076.cty phan gia phat … tt cty Viet Au" → "cty phan gia phat … tt cty Viet Au") — người dùng rút gọn lại.
+ */
+const ruleFromTransaction = (transaction: Transaction): Partial<AccountingRule> => {
+  const tokens = transaction.description.trim().split(/\s+/);
+  // Mã tham chiếu dính liền phần chữ ở đầu ("MBBIZ.6052150055.6002BFTVG24V4N8J.cty"): chỉ giữ đoạn sau dấu chấm cuối nếu là chữ.
+  if (tokens[0] && /\d/.test(tokens[0])) {
+    const tail = tokens[0].split('.').pop() || '';
+    tokens[0] = /[A-Za-z]/.test(tail) && !/\d{4,}/.test(tail) ? tail : '';
+  }
+  // Chỉ lấy đoạn chữ liền mạch đầu tiên (dừng ở mã số dài / dấu chấm): từ khóa phải xuất hiện nguyên cụm trong diễn giải mới khớp.
+  const firstLong = tokens.findIndex((token, index) => index > 0 && /\d{5,}/.test(token));
+  const text = (firstLong > 0 ? tokens.slice(0, firstLong) : tokens)
+    .join(' ')
+    .replace(/^[\s.\-–:]+/, '')
+    .split('.')[0]
+    .trim();
+  // Tối đa ~60 ký tự, cắt ở ranh giới từ.
+  const keyword = text.length <= 60 ? text : text.slice(0, 60).replace(/\s+\S*$/, '');
+  return { keyword, direction: (transaction.creditAmount || 0) > 0 ? 'IN' : 'OUT' };
+};
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export default function App() {
+/** Màn hình Sao kê → MISA. onHome: nút quay về trang chủ (logo). */
+export default function App({ onHome }: { onHome?: () => void } = {}) {
   const [companies, setCompanies] = useState<CompanySummary[]>([]);
   const [company, setCompany] = useState<Company | null>(null);
   const [companyBusy, setCompanyBusy] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [usersOpen, setUsersOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const { user, isAdmin, logout } = useAuth();
 
   const [statementFiles, setStatementFiles] = useState<UploadFile[]>([]);
@@ -85,6 +120,22 @@ export default function App() {
   const [invoiceLoading, setInvoiceLoading] = useState(false);
 
   const [mode, setMode] = useState<TableMode>('REVIEW');
+  /** Đang gợi ý hạch toán (chạy từng đợt để trang không bị treo): đã xong / tổng số dòng. */
+  const [suggesting, setSuggesting] = useState<{ done: number; total: number } | null>(null);
+  const transactionsRef = useRef<Transaction[]>([]);
+  /** Kết quả lần "Gợi ý lại" gần nhất, hiện cạnh nút rồi tự ẩn. */
+  const [resuggestMessage, setResuggestMessage] = useState('');
+  /** Quy tắc mới tạo từ một dòng giao dịch (bảng quy tắc trong tab Hạch toán). */
+  const [ruleSeed, setRuleSeed] = useState<{ key: number; rule: Partial<AccountingRule> } | null>(null);
+  transactionsRef.current = transactions;
+  const [step, setStep] = useState<StepId>('statement');
+  /** Chuyển bước (về đầu trang); Kiểm tra / Hạch toán đặt luôn chế độ của bảng giao dịch. */
+  const goTo = useCallback((next: StepId) => {
+    setStep(next);
+    if (next === 'review') setMode('REVIEW');
+    if (next === 'accounting') setMode('ACCOUNTING');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
   const [focusId, setFocusId] = useState<string>();
   const [preview, setPreview] = useState<{ file: UploadFile; page: number }>();
   const [override, setOverride] = useState(false);
@@ -139,7 +190,18 @@ export default function App() {
 
   // Danh mục / quy tắc / cài đặt thay đổi → gợi ý hạch toán lại (giữ nguyên các trường đã sửa tay).
   useEffect(() => {
-    setTransactions((previous) => suggestAccounting(previous, company, ownNames));
+    const base = transactionsRef.current;
+    if (!company || !base.length) return;
+    let cancelled = false;
+    void suggestAccountingAsync(base, company, ownNames, (done, total) => !cancelled && setSuggesting({ done, total })).then((next) => {
+      if (cancelled) return;
+      setSuggesting(null);
+      setTransactions((current) => (current === base ? next : suggestAccounting(current, company, ownNames)));
+    });
+    return () => {
+      cancelled = true;
+      setSuggesting(null);
+    };
     // ownNames chỉ đổi khi bóc tách xong, lúc đó đã gợi ý trực tiếp.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [company]);
@@ -246,7 +308,7 @@ export default function App() {
       const data = new FormData();
       snapshot.forEach(({ file }) => data.append('files', file));
       if (forceAi) data.append('force', 'true');
-      const { data: started } = await api.post<{ jobId: string; totalChunks: number; cachedChunks: number }>('/statement/extract', data);
+      const { data: started } = await api.post<{ jobId: string; totalChunks: number; cachedChunks: number; excelFiles?: number }>('/statement/extract', data);
       setProgress({ done: 0, total: started.totalChunks, jobId: started.jobId, paused: false });
 
       let failures = 0;
@@ -271,22 +333,27 @@ export default function App() {
 
       const result = job.result;
       const names = [...result.files.map((file) => file.header.accountName || ''), company?.name || ''].filter(Boolean);
-      let next = suggestAccounting(result.transactions, company, names);
+      let next = await suggestAccountingAsync(result.transactions, company, names, (done, total) => setSuggesting({ done, total }));
+      setSuggesting(null);
       if (invoices.length) next = autoMatchInvoices(next, invoices);
       setExtractedFiles(snapshot);
       setStatements(result.files);
       setWarnings(result.warnings);
       setTransactions(next);
-      setMode('REVIEW');
+      goTo('review');
       setOverride(false);
       setFocusId(undefined);
-      if (started.cachedChunks) {
-        setNotice(
-          started.cachedChunks === started.totalChunks
-            ? `Đã dùng kết quả đọc đã lưu cho cả ${started.totalChunks} phần — không gọi AI.`
-            : `${started.cachedChunks}/${started.totalChunks} phần lấy từ kết quả đã lưu, chỉ gọi AI cho ${started.totalChunks - started.cachedChunks} phần còn lại.`,
-        );
-      }
+      // Thông báo phần nào không tốn lượt gọi AI: tệp Excel đọc thẳng, phần PDF/ảnh đã có kết quả lưu.
+      const excel = started.excelFiles || 0;
+      const aiChunks = started.totalChunks - excel;
+      const aiCalls = aiChunks - started.cachedChunks;
+      const notes = [
+        excel ? `Đọc trực tiếp ${excel} tệp Excel — không dùng AI` : '',
+        started.cachedChunks ? `${started.cachedChunks}/${aiChunks} phần PDF/ảnh lấy từ kết quả đã lưu` : '',
+        aiCalls > 0 && (excel || started.cachedChunks) ? `chỉ gọi AI cho ${aiCalls} phần` : '',
+        aiCalls === 0 ? 'không tốn lượt gọi AI nào' : '',
+      ].filter(Boolean);
+      if (excel || started.cachedChunks) setNotice(`${notes.join(' · ')}.`);
 
       // Mỗi lần bóc tách tạo một phiên làm việc mới (tự lưu các lần sửa sau đó).
       try {
@@ -343,6 +410,22 @@ export default function App() {
     }
   };
 
+  // Lần sửa cuối của công ty đang chọn (ai, lúc nào) — tải lại mỗi khi dữ liệu công ty đổi.
+  const [companyLastEdit, setCompanyLastEdit] = useState<{ userEmail: string | null; at: string; summary: string } | null>(null);
+  useEffect(() => {
+    if (!company?.id) {
+      setCompanyLastEdit(null);
+      return;
+    }
+    // Nhật ký được ghi ngay sau khi lưu; chờ một chút rồi mới đọc.
+    const timer = setTimeout(() => {
+      api.get('/audit/last', { params: { entityType: 'company', entityId: company.id } })
+        .then(({ data }) => setCompanyLastEdit(data || null))
+        .catch(() => setCompanyLastEdit(null));
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [company]);
+
   const withCompany = async (action: (current: Company) => Promise<Company>, failure: string) => {
     if (!company) return;
     setCompanyBusy(true);
@@ -376,12 +459,21 @@ export default function App() {
       const data = new FormData();
       data.append('file', file);
       const { data: updated } = await api.post<Company>(
-        `/companies/${current.id}/catalog/${kind === 'CUSTOMER' ? 'customers' : 'suppliers'}`,
+        `/companies/${current.id}/catalog/${kind === 'CUSTOMER' ? 'customers' : kind === 'SUPPLIER' ? 'suppliers' : 'employees'}`,
         data,
       );
-      setNotice(`Đã nhập ${kind === 'CUSTOMER' ? updated.customers.length + ' khách hàng' : updated.suppliers.length + ' nhà cung cấp'}.`);
+      setNotice(`Đã nhập ${kind === 'CUSTOMER' ? updated.customers.length + ' khách hàng' : kind === 'SUPPLIER' ? updated.suppliers.length + ' nhà cung cấp' : (updated.employees?.length || 0) + ' nhân viên'}.`);
       return updated;
     }, 'Không nhập được danh mục.');
+
+  const importBankAccounts = (file: File) =>
+    withCompany(async (current) => {
+      const data = new FormData();
+      data.append('file', file);
+      const { data: updated } = await api.post<Company>(`/companies/${current.id}/bank-accounts`, data);
+      setNotice(`Đã nhập ${updated.bankAccounts?.length || 0} tài khoản ngân hàng.`);
+      return updated;
+    }, 'Không nhập được danh sách tài khoản ngân hàng.');
 
   const importLedger = (kind: LedgerKind, file: File) =>
     withCompany(async (current) => {
@@ -457,7 +549,7 @@ export default function App() {
       periodTo: statements[statements.length - 1]?.header.periodTo || '',
       openingBalance: first?.openingBalance ?? null,
       categories: [...CATEGORIES],
-      transactions: transactions.map((transaction) => ({
+      transactions: transactions.filter((transaction) => !transaction.duplicateOf).map((transaction) => ({
         date: transaction.transactionDate,
         documentNo: transaction.documentNo,
         category: categoryOf(transaction),
@@ -480,6 +572,8 @@ export default function App() {
           statement: statementReport(),
           receipts: vouchersAllowed ? build!.receipts : undefined,
           payments: vouchersAllowed ? build!.payments : undefined,
+          cashReceipts: vouchersAllowed ? build!.cashReceipts : undefined,
+          cashPayments: vouchersAllowed ? build!.cashPayments : undefined,
           newObjects: company ? newObjectsForExport : undefined,
         }, 'Sao_ke_va_chung_tu.zip');
       } else if (kind === 'statement') {
@@ -489,8 +583,14 @@ export default function App() {
         await downloadFile('/export/new-objects', { objects: newObjectsForExport }, 'Danh_sach_doi_tuong_moi.xlsx');
       } else if (company && build) {
         await persistNewObjects(company, pendingNewObjects);
-        const rows = kind === 'receipts' ? build.receipts : build.payments;
-        await downloadFile(`/export/${kind}`, { rows }, kind === 'receipts' ? 'Phieu_thu_tien_gui.xlsx' : 'Phieu_chi_tien_gui.xlsx');
+        const outputs = {
+          receipts: [build.receipts, 'Phieu_thu_tien_gui.xlsx'],
+          payments: [build.payments, 'Phieu_chi_tien_gui.xlsx'],
+          'cash-receipts': [build.cashReceipts, 'Phieu_thu_tien_mat.xlsx'],
+          'cash-payments': [build.cashPayments, 'Phieu_chi_tien_mat.xlsx'],
+        } as const;
+        const [rows, fileName] = outputs[kind];
+        await downloadFile(`/export/${kind}`, { rows }, fileName);
       }
     } catch (requestError) {
       setError(await errorMessage(requestError, 'Không thể xuất file Excel.'));
@@ -501,9 +601,11 @@ export default function App() {
 
   const openIssue = (issue: Issue, targetMode: TableMode) => {
     if (issue.transactionId) {
+      setStep(targetMode === 'REVIEW' ? 'review' : 'accounting');
       setMode(targetMode);
       setFocusId(issue.transactionId);
-      document.getElementById('transactions')?.scrollIntoView({ behavior: 'smooth' });
+      // Bảng giao dịch chỉ có sau khi bước mới hiển thị.
+      setTimeout(() => document.getElementById('transactions')?.scrollIntoView({ behavior: 'smooth' }), 50);
     } else if (issue.fileIndex !== undefined && extractedFiles[issue.fileIndex]) {
       setPreview({ file: extractedFiles[issue.fileIndex], page: issue.page || 1 });
     }
@@ -544,7 +646,7 @@ export default function App() {
       setWarnings(data.warnings || []);
       setInvoices(data.invoices || []);
       setInvoiceErrors(data.invoiceErrors || []);
-      setMode('REVIEW');
+      goTo('review');
       setSession({ id: saved.id, name: saved.name, note: saved.note });
       setSavedAt(new Date(saved.updatedAt));
       setSaveState('saved');
@@ -570,135 +672,215 @@ export default function App() {
     }
   };
 
+  const steps: Step[] = [
+    { id: 'setup', label: 'Công ty & danh mục', hint: company ? company.name : 'Chưa chọn công ty', state: company ? 'done' : undefined },
+    {
+      id: 'statement',
+      label: 'Tải sao kê',
+      hint: transactions.length ? `${transactions.length} giao dịch` : loading ? 'Đang bóc tách…' : 'Tải lên / mở bản đã lưu',
+      state: transactions.length ? 'done' : undefined,
+    },
+    {
+      id: 'review',
+      label: 'Kiểm tra số liệu',
+      disabled: !transactions.length,
+      hint: transactions.length ? (reconciliation.errorCount ? `${reconciliation.errorCount} chỗ lệch` : 'Khớp sao kê') : undefined,
+      state: !transactions.length ? undefined : reconciliation.errorCount ? 'error' : 'done',
+    },
+    {
+      id: 'accounting',
+      label: 'Hạch toán',
+      disabled: !transactions.length,
+      hint: transactions.length ? (build?.issues.length ? `${build.issues.length} lỗi` : company ? 'Đủ thông tin' : 'Chưa chọn công ty') : undefined,
+      state: !transactions.length ? undefined : build?.issues.length || !company ? 'error' : 'done',
+    },
+    { id: 'export', label: 'Xuất file MISA', disabled: !transactions.length, hint: transactions.length ? (blockingIssues.length ? `${blockingIssues.length} lỗi chặn` : 'Sẵn sàng') : undefined },
+  ];
+  const stepIndex = steps.findIndex((item) => item.id === step);
+  const previousStep = steps[stepIndex - 1];
+  const nextStep = steps[stepIndex + 1];
+
   return (
     <main className="min-h-screen pb-12">
       <header className="app-header">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-3">
-            <div className="brand-mark"><Landmark size={21} /></div>
-            <div><div className="font-bold tracking-tight text-slate-900">Sổ Sách</div><div className="text-xs text-slate-500">Bank statement assistant</div></div>
-          </div>
-          <div className="flex items-center gap-3">
-            {transactions.length > 0 && <button className="button button-ghost" onClick={async () => { if (dirty.current) await saveSession(); reset(); }} type="button"><RotateCcw size={15} /> Làm mới</button>}
-            {isAdmin && <button className="button button-ghost" onClick={() => setUsersOpen(true)} type="button"><Users size={15} /> Người dùng</button>}
-            <span className="user-chip" title={user?.email}>
-              <UserRound size={14} /> {user?.name || user?.email}
-              {isAdmin && <span className="badge badge-info">Admin</span>}
-            </span>
-            <button className="button button-ghost" onClick={() => void logout()} type="button"><LogOut size={15} /> Đăng xuất</button>
-          </div>
-        </div>
-      </header>
-
-      <div className="mx-auto max-w-7xl px-4 pt-8 sm:px-6 lg:px-8">
-        <section className="hero">
-          <div className="hero-copy">
-            <div className="hero-kicker"><Sparkles size={14} /> AI-POWERED RECONCILIATION</div>
-            <h1>Sao kê → Phiếu thu, chi<br /><span>đúng mẫu MISA.</span></h1>
-            <p>Bóc tách từng trang sao kê, đối chiếu với số in trên sao kê, ghép hóa đơn, hạch toán và xuất file import.</p>
-          </div>
-          <div className="hero-art" aria-hidden="true">
-            <div className="hero-orbit orbit-one" /><div className="hero-orbit orbit-two" />
-            <div className="hero-card"><Landmark size={25} /><div className="hero-line" /><div className="hero-line short" /><div className="hero-amount">+ 12.450.000 ₫</div></div>
-            <div className="hero-check"><CircleCheck size={19} /></div>
-          </div>
-        </section>
-
-        {error && <div className="error-banner" ref={errorRef} role="alert">{error}</div>}
-        {notice && <div className="notice-banner" role="status">{notice}</div>}
-
-        <div className="space-y-5">
-          <KeysPanel />
-
-          <CompanyPanel
-            companies={companies}
-            company={company}
-            suggestedName={statements[0]?.header.accountName || ''}
-            busy={companyBusy}
-            onSelect={selectCompany}
-            onCreate={createCompany}
-            onImportCatalog={importCatalog}
-            onImportLedger={importLedger}
-            onSaveAliases={saveAliases}
-            onSaveSettings={saveSettings}
-            onOpenRules={() => setRulesOpen(true)}
-          />
-
-          <SessionsPanel
-            current={session}
-            saveState={saveState}
-            savedAt={savedAt}
-            issues={sessionIssues}
-            refreshKey={sessionsVersion}
-            opening={openingSession}
-            onOpen={(id) => void openSession(id)}
-            onChange={(patch) => setSession((current) => (current ? { ...current, ...patch } : current))}
-            onSaveNow={() => void saveSession()}
-            onDeleted={(id) => session?.id === id && setSession(null)}
-          />
-
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-            <UploadZone
-              files={statementFiles}
-              onFilesChange={setStatementFiles}
-              onExtract={extract}
-              loading={loading}
-              eyebrow="BƯỚC 1"
-              title="Tải lên sao kê"
-              hint="PDF scan hoặc ảnh, tối đa 20 tệp. Nhiều kỳ sao kê được tự sắp xếp theo kỳ."
-              formats="PDF, JPG, PNG, WEBP"
-              accept=".jpg,.jpeg,.png,.webp,.pdf"
-              isAccepted={isStatementFile}
-              maxFiles={20}
-              actionLabel="Bóc tách dữ liệu"
-              loadingLabel="Đang bóc tách..."
-              progress={progress ? (
-                <div className="mt-4">
-                  <div className="progress-track"><div className="progress-bar" style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%` }} /></div>
-                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                    <div className="muted text-xs">
-                      {progress.paused ? 'Đã tạm dừng — ' : ''}Đã đọc {progress.done}/{progress.total} phần (mỗi phần vài trang)…
-                    </div>
-                    <div className="flex gap-2">
-                      {progress.paused ? (
-                        <button className="button button-secondary" disabled={controlling} onClick={() => void controlExtraction('resume')} type="button"><Play size={14} /> Tiếp tục</button>
-                      ) : (
-                        <button className="button button-secondary" disabled={controlling} onClick={() => void controlExtraction('pause')} type="button"><Pause size={14} /> Tạm dừng</button>
-                      )}
-                      <button className="button button-ghost text-rose-700" disabled={controlling} onClick={() => void controlExtraction('cancel')} type="button"><X size={14} /> Hủy</button>
-                    </div>
-                  </div>
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-2.5 sm:px-6 lg:px-8">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <button className="brand-mark brand-home" onClick={onHome} disabled={!onHome} title="Về trang chủ" aria-label="Về trang chủ" type="button"><Landmark size={20} /></button>
+            <div className="min-w-0">
+              <div className="font-bold tracking-tight text-slate-900">Sổ Sách <span className="font-normal text-slate-400">· Sao kê → MISA</span></div>
+              {/* Bản đang làm + trạng thái lưu: thấy ở mọi bước. */}
+              {session ? (
+                <div className="flex min-w-0 items-center gap-2 text-xs text-slate-500">
+                  <span className="truncate" title={session.name}>{session.name}</span>
+                  <span className="session-save-state">
+                    {saveState === 'saving' ? <><LoaderCircle size={13} className="animate-spin" /> Đang lưu…</>
+                      : saveState === 'pending' ? <><LoaderCircle size={13} /> Có thay đổi</>
+                      : saveState === 'error' ? <><CloudOff size={13} className="text-rose-600" /> Chưa lưu được</>
+                        : savedAt ? <><Cloud size={13} className="text-emerald-600" /> Đã lưu {savedAt.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}</> : null}
+                  </span>
+                  {(saveState === 'pending' || saveState === 'error') && (
+                    <button className="link-button" onClick={() => void saveSession()} type="button"><Save size={12} /> Lưu ngay</button>
+                  )}
                 </div>
               ) : (
-                <label className="mt-4 flex items-center gap-2 text-xs text-slate-600" title="Mặc định tệp đã từng bóc tách sẽ dùng lại kết quả đã lưu, không tốn lượt gọi AI.">
-                  <input type="checkbox" checked={forceAi} onChange={(event) => setForceAi(event.target.checked)} />
-                  Đọc lại bằng AI (bỏ qua kết quả đã lưu của tệp đã từng bóc tách)
-                </label>
+                <div className="text-xs text-slate-500">Chưa mở bản làm việc nào</div>
               )}
-            />
-            <UploadZone
-              files={invoiceFiles}
-              onFilesChange={setInvoiceFiles}
-              onExtract={extractInvoices}
-              loading={invoiceLoading}
-              eyebrow="TÙY CHỌN"
-              title="Hóa đơn đi kèm"
-              hint="Hóa đơn điện tử XML đọc chính xác tuyệt đối; PDF/ảnh được đọc bằng AI và cần kiểm tra."
-              formats="XML, PDF, JPG, PNG, WEBP"
-              accept=".xml,.pdf,.jpg,.jpeg,.png,.webp"
-              isAccepted={isInvoiceFile}
-              maxFiles={100}
-              actionLabel="Đọc hóa đơn"
-              loadingLabel="Đang đọc..."
+            </div>
+          </div>
+          <div className="flex flex-none items-center gap-2">
+            {onHome && (
+              <button className="button button-ghost" onClick={onHome} title="Về trang chủ (bản đang làm vẫn giữ nguyên)" type="button">
+                <LayoutGrid size={15} /> <span className="hidden sm:inline">Trang chủ</span>
+              </button>
+            )}
+            {transactions.length > 0 && (
+              <button className="button button-secondary" onClick={async () => { if (dirty.current) await saveSession(); reset(); goTo('statement'); }} title="Đóng bản đang làm (đã tự lưu) để tải sao kê khác" type="button">
+                <RotateCcw size={15} /> <span className="hidden sm:inline">Làm bản mới</span>
+              </button>
+            )}
+            <UserMenu
+              name={user?.name || ''}
+              email={user?.email || ''}
+              isAdmin={isAdmin}
+              onAccount={() => setAccountOpen(true)}
+              onUsers={() => setUsersOpen(true)}
+              onAudit={() => setAuditOpen(true)}
+              onLogout={() => void logout()}
             />
           </div>
+        </div>
+        <StepNav steps={steps} active={step} onSelect={goTo} />
+      </header>
 
-          {transactions.length > 0 && (
+      <div className="mx-auto max-w-7xl px-4 pt-6 sm:px-6 lg:px-8">
+        {error && <div className="error-banner" ref={errorRef} role="alert">{error}</div>}
+        {notice && <div className="notice-banner" role="status">{notice}</div>}
+        {suggesting && (
+          <div className="notice-banner" role="status">
+            Đang gợi ý hạch toán… {suggesting.done.toLocaleString('vi-VN')}/{suggesting.total.toLocaleString('vi-VN')} dòng
+            <div className="progress-track mt-2"><div className="progress-bar" style={{ width: `${suggesting.total ? (suggesting.done / suggesting.total) * 100 : 0}%` }} /></div>
+          </div>
+        )}
+
+        <div className="space-y-5">
+          {/* ---------- 1. Công ty & danh mục ---------- */}
+          {step === 'setup' && (
             <>
-              <ReconciliationPanel reconciliation={reconciliation} warnings={warnings} onOpenIssue={(issue) => openIssue(issue, 'REVIEW')} />
+              <CompanyPanel
+                companies={companies}
+                company={company}
+                suggestedName={statements[0]?.header.accountName || ''}
+                busy={companyBusy}
+                onSelect={selectCompany}
+                onCreate={createCompany}
+                onImportCatalog={importCatalog}
+                onImportLedger={importLedger}
+                onImportBankAccounts={importBankAccounts}
+                onSaveAliases={saveAliases}
+                onSaveSettings={saveSettings}
+                onOpenRules={() => setRulesOpen(true)}
+                onSaveRules={(rules) => void saveRules(rules)}
+                lastEdit={companyLastEdit}
+              />
+              <KeysPanel />
+            </>
+          )}
 
-              {company && <LedgerReportPanel transactions={transactions} company={company} ownNames={ownNames} />}
+          {/* ---------- 2. Tải sao kê ---------- */}
+          {step === 'statement' && (
+            <>
+              {!company && (
+                <div className="warning-banner flex flex-wrap items-center justify-between gap-2">
+                  <span>Chưa chọn <b>công ty khách hàng</b> — vẫn bóc tách được, nhưng cần chọn công ty để hạch toán và xuất phiếu.</span>
+                  <button className="button button-secondary" onClick={() => goTo('setup')} type="button"><Building2 size={14} /> Chọn công ty</button>
+                </div>
+              )}
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                <UploadZone
+                  files={statementFiles}
+                  onFilesChange={setStatementFiles}
+                  onExtract={extract}
+                  loading={loading}
+                  eyebrow="SAO KÊ NGÂN HÀNG"
+                  title="Tải lên sao kê"
+                  hint="Excel tải từ internet banking (đọc thẳng, không tốn AI) hoặc PDF scan / ảnh (đọc bằng AI). Tối đa 20 tệp, nhiều kỳ được tự sắp xếp."
+                  formats="EXCEL (.xlsx, .xls) · PDF, JPG, PNG, WEBP"
+                  accept=".xlsx,.xls,.jpg,.jpeg,.png,.webp,.pdf"
+                  isAccepted={isStatementFile}
+                  maxFiles={20}
+                  actionLabel="Bóc tách dữ liệu"
+                  loadingLabel="Đang bóc tách..."
+                  progress={progress ? (
+                    <div className="mt-4">
+                      <div className="progress-track"><div className="progress-bar" style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%` }} /></div>
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                        <div className="muted text-xs">
+                          {progress.paused ? 'Đã tạm dừng — ' : ''}Đã đọc {progress.done}/{progress.total} phần (mỗi phần vài trang)…
+                        </div>
+                        <div className="flex gap-2">
+                          {progress.paused ? (
+                            <button className="button button-secondary" disabled={controlling} onClick={() => void controlExtraction('resume')} type="button"><Play size={14} /> Tiếp tục</button>
+                          ) : (
+                            <button className="button button-secondary" disabled={controlling} onClick={() => void controlExtraction('pause')} type="button"><Pause size={14} /> Tạm dừng</button>
+                          )}
+                          <button className="button button-ghost text-rose-700" disabled={controlling} onClick={() => void controlExtraction('cancel')} type="button"><X size={14} /> Hủy</button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <label className="mt-4 flex items-center gap-2 text-xs text-slate-600" title="Mặc định tệp đã từng bóc tách sẽ dùng lại kết quả đã lưu, không tốn lượt gọi AI.">
+                      <input type="checkbox" checked={forceAi} onChange={(event) => setForceAi(event.target.checked)} />
+                      Đọc lại bằng AI (bỏ qua kết quả đã lưu của tệp đã từng bóc tách)
+                    </label>
+                  )}
+                />
+                <UploadZone
+                  files={invoiceFiles}
+                  onFilesChange={setInvoiceFiles}
+                  onExtract={extractInvoices}
+                  loading={invoiceLoading}
+                  eyebrow="TÙY CHỌN"
+                  title="Hóa đơn đi kèm"
+                  hint="Hóa đơn điện tử XML hoặc .zip tải từ cổng hoadondientu.gdt.gov.vn (đọc chính xác, không dùng AI); PDF/ảnh được đọc bằng AI và cần kiểm tra."
+                  formats="ZIP, XML, PDF, JPG, PNG, WEBP"
+                  accept=".zip,.xml,.pdf,.jpg,.jpeg,.png,.webp"
+                  isAccepted={isInvoiceFile}
+                  maxFiles={100}
+                  actionLabel="Đọc hóa đơn"
+                  loadingLabel="Đang đọc..."
+                />
+              </div>
+              <SessionsPanel
+                companyId={company?.id ?? null}
+                companyNames={new Map(companies.map((item) => [item.id, item.name]))}
+                current={session}
+                saveState={saveState}
+                savedAt={savedAt}
+                issues={sessionIssues}
+                refreshKey={sessionsVersion}
+                opening={openingSession}
+                onOpen={(id) => void openSession(id)}
+                onChange={(patch) => setSession((current) => (current ? { ...current, ...patch } : current))}
+                onSaveNow={() => void saveSession()}
+                onDeleted={(id) => session?.id === id && setSession(null)}
+              />
+            </>
+          )}
 
+          {/* ---------- 3. Kiểm tra số liệu ---------- */}
+          {step === 'review' && transactions.length > 0 && (
+            <ReconciliationPanel reconciliation={reconciliation} warnings={warnings} onOpenIssue={(issue) => openIssue(issue, 'REVIEW')} />
+          )}
+
+          {/* ---------- 4. Hạch toán ---------- */}
+          {step === 'accounting' && transactions.length > 0 && (
+            <>
+              {!company && (
+                <div className="warning-banner flex flex-wrap items-center justify-between gap-2">
+                  <span>Chọn <b>công ty khách hàng</b> để có danh mục đối tượng, quy tắc hạch toán và sổ bán / mua hàng.</span>
+                  <button className="button button-secondary" onClick={() => goTo('setup')} type="button"><Building2 size={14} /> Chọn công ty</button>
+                </div>
+              )}
               {company && (
                 <AliasSuggestionsPanel
                   transactions={transactions}
@@ -708,26 +890,56 @@ export default function App() {
                   onAdd={(additions) => void addAliases(additions)}
                 />
               )}
+              {company && (
+                <RulesEditor inline rules={company.rules} saving={companyBusy} onSave={(rules) => void saveRules(rules)} transactions={transactions} seed={ruleSeed} />
+              )}
+            </>
+          )}
 
-              <div id="transactions">
-                <TransactionTable
-                  transactions={transactions}
-                  fileNames={fileNames}
-                  checks={reconciliation.rows}
-                  voucherNos={build?.voucherNoById || new Map()}
-                  invoicesById={invoicesById}
-                  company={company}
-                  ownNames={ownNames}
-                  mode={mode}
-                  onModeChange={setMode}
-                  onChange={setTransactions}
-                  onPreview={(fileIndex, page) => extractedFiles[fileIndex] && setPreview({ file: extractedFiles[fileIndex], page })}
-                  onResuggest={() => setTransactions(suggestAccounting(transactions, company, ownNames))}
-                  onPreferCode={(name, code) => void preferCode(name, code)}
-                  focusId={focusId}
-                />
-              </div>
+          {(step === 'review' || step === 'accounting') && transactions.length > 0 && (
+            <div id="transactions" className="step-anchor">
+              <TransactionTable
+                transactions={transactions}
+                fileNames={fileNames}
+                checks={reconciliation.rows}
+                voucherNos={build?.voucherNoById || new Map()}
+                invoicesById={invoicesById}
+                company={company}
+                ownNames={ownNames}
+                mode={mode}
+                onModeChange={(next) => goTo(next === 'REVIEW' ? 'review' : 'accounting')}
+                onChange={setTransactions}
+                onPreview={(fileIndex, page) => extractedFiles[fileIndex] && setPreview({ file: extractedFiles[fileIndex], page })}
+                suggesting={suggesting}
+                resuggestMessage={resuggestMessage}
+                onResuggest={() => {
+                  const base = transactions;
+                  setResuggestMessage('');
+                  setSuggesting({ done: 0, total: base.length });
+                  void suggestAccountingAsync(base, company, ownNames, (done, total) => setSuggesting({ done, total })).then((next) => {
+                    setSuggesting(null);
+                    // Đếm dòng thay đổi đối tượng / TK / loại phiếu để báo cho người dùng.
+                    const key = (item: Transaction) => {
+                      const a = item.accounting;
+                      return a ? [a.objectCode, a.debitAccount, a.creditAccount, a.voucherType || '', a.excluded ? 1 : 0].join('|') : '';
+                    };
+                    const changed = next.filter((item, index) => key(item) !== key(base[index])).length;
+                    setResuggestMessage(
+                      `Đã gợi ý lại ${next.length.toLocaleString('vi-VN')} dòng · ${changed ? `${changed.toLocaleString('vi-VN')} dòng thay đổi` : 'không có dòng nào thay đổi'}`,
+                    );
+                    setTimeout(() => setResuggestMessage(''), 10000);
+                    setTransactions((current) => (current === base ? next : suggestAccounting(current, company, ownNames)));
+                  });
+                }}
+                onPreferCode={(name, code) => void preferCode(name, code)}
+                onCreateRule={company ? (transaction) => setRuleSeed({ key: Date.now(), rule: ruleFromTransaction(transaction) }) : undefined}
+                focusId={focusId}
+              />
+            </div>
+          )}
 
+          {step === 'accounting' && transactions.length > 0 && (
+            <>
               {invoices.length > 0 && (
                 <InvoicePanel
                   invoices={invoices}
@@ -738,42 +950,59 @@ export default function App() {
                   onFocus={(id) => openIssue({ level: 'warning', message: '', transactionId: id }, 'ACCOUNTING')}
                 />
               )}
-
-              {company && (
-                <ExportPanel
-                  numbering={company.settings.numbering}
-                  onNumberingChange={saveNumbering}
-                  build={build}
-                  blockingIssues={blockingIssues}
-                  newObjectCount={newObjectsForExport.length}
-                  override={override}
-                  onOverrideChange={setOverride}
-                  exporting={exporting}
-                  onExport={runExport}
-                  onOpenIssue={(issue) => openIssue(issue, build?.issues.includes(issue) ? 'ACCOUNTING' : 'REVIEW')}
-                />
-              )}
-              {!company && (
-                <section className="card">
-                  <p className="eyebrow">BƯỚC 4</p>
-                  <h2>Xuất file import (mẫu MISA)</h2>
-                  <div className="warning-banner mt-3">
-                    Để tải <b>Phiếu thu / Phiếu chi</b> theo mẫu MISA cần chọn hoặc tạo <b>công ty khách hàng</b> và nhập danh mục khách hàng /
-                    nhà cung cấp (để điền mã đối tượng). Sao kê chi tiết thì tải được ngay.
-                  </div>
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    <button className="button button-primary" onClick={() => document.getElementById('company-panel')?.scrollIntoView({ behavior: 'smooth' })} type="button">Chọn / tạo công ty</button>
-                    <button className="button button-secondary" disabled={exporting !== null} onClick={() => runExport('statement')} type="button">Tải sao kê chi tiết (Excel)</button>
-                  </div>
-                </section>
-              )}
+              {company && <LedgerReportPanel transactions={transactions} company={company} ownNames={ownNames} />}
             </>
           )}
+
+          {/* ---------- 5. Xuất file ---------- */}
+          {step === 'export' && transactions.length > 0 && (
+            company ? (
+              <ExportPanel
+                numbering={company.settings.numbering}
+                onNumberingChange={saveNumbering}
+                build={build}
+                blockingIssues={blockingIssues}
+                newObjectCount={newObjectsForExport.length}
+                override={override}
+                onOverrideChange={setOverride}
+                exporting={exporting}
+                onExport={runExport}
+                onOpenIssue={(issue) => openIssue(issue, build?.issues.includes(issue) ? 'ACCOUNTING' : 'REVIEW')}
+              />
+            ) : (
+              <section className="card">
+                <p className="eyebrow">XUẤT FILE</p>
+                <h2>Xuất file import (mẫu MISA)</h2>
+                <div className="warning-banner mt-3">
+                  Để tải <b>Phiếu thu / Phiếu chi</b> theo mẫu MISA cần chọn hoặc tạo <b>công ty khách hàng</b> và nhập danh mục khách hàng /
+                  nhà cung cấp (để điền mã đối tượng). Sao kê chi tiết thì tải được ngay.
+                </div>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <button className="button button-primary" onClick={() => goTo('setup')} type="button">Chọn / tạo công ty</button>
+                  <button className="button button-secondary" disabled={exporting !== null} onClick={() => runExport('statement')} type="button">Tải sao kê chi tiết (Excel)</button>
+                </div>
+              </section>
+            )
+          )}
+
+          {/* Chuyển bước: luôn ở cuối nội dung. */}
+          <div className="step-footer">
+            {previousStep ? (
+              <button className="button button-ghost" onClick={() => goTo(previousStep.id)} type="button"><ArrowLeft size={15} /> {previousStep.label}</button>
+            ) : <span />}
+            {nextStep && (
+              <button className="button button-primary" disabled={nextStep.disabled} onClick={() => goTo(nextStep.id)} title={nextStep.disabled ? 'Cần tải sao kê lên trước' : undefined} type="button">
+                Tiếp: {nextStep.label} <ArrowRight size={15} />
+              </button>
+            )}
+          </div>
         </div>
         <footer className="page-footer">Công cụ hỗ trợ nghiệp vụ kế toán · Dữ liệu AI là gợi ý; vui lòng đối chiếu trước khi hạch toán.</footer>
       </div>
       <ImagePreviewModal file={preview?.file} page={preview?.page} onClose={() => setPreview(undefined)} />
       {usersOpen && isAdmin && <UsersPanel onClose={() => setUsersOpen(false)} />}
+      {auditOpen && isAdmin && <AuditPanel onClose={() => setAuditOpen(false)} />}
+      {accountOpen && <AccountPanel onClose={() => setAccountOpen(false)} />}
       {rulesOpen && company && (
         <RulesEditor rules={company.rules} saving={companyBusy} onSave={saveRules} onClose={() => setRulesOpen(false)} />
       )}

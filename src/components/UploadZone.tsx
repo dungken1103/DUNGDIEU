@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, FileCode, FileImage, FileText, FolderOpen, GripVertical, Trash2, Upload } from 'lucide-react';
+import { ArrowDown, ArrowUp, FileCode, FileImage, FileSpreadsheet, FileText, FolderOpen, GripVertical, Trash2, Upload } from 'lucide-react';
+import { newId } from '../lib/id';
 
 export interface UploadFile {
   id: string;
@@ -28,6 +29,8 @@ interface UploadZoneProps {
 
 const MIME_BY_EXTENSION: Record<string, string> = {
   pdf: 'application/pdf',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  xls: 'application/vnd.ms-excel',
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   png: 'image/png',
@@ -37,9 +40,8 @@ const MIME_BY_EXTENSION: Record<string, string> = {
 
 const extensionOf = (name: string) => /\.([^.]+)$/.exec(name)?.[1].toLowerCase() || '';
 
-export const isStatementFile = (file: File) => ['pdf', 'jpg', 'jpeg', 'png', 'webp'].includes(extensionOf(file.name));
-
-export const isInvoiceFile = (file: File) => /\.(xml|pdf|jpe?g|png|webp)$/i.test(file.name);
+export const isStatementFile = (file: File) => ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'xlsx', 'xls'].includes(extensionOf(file.name));
+export const isInvoiceFile = (file: File) => /\.(xml|zip|pdf|jpe?g|png|webp)$/i.test(file.name);
 
 /** Tệp tạm của Office (~$...) và tệp ẩn trong thư mục khách gửi. */
 const isJunkFile = (name: string) => name.startsWith('~$') || name.startsWith('.') || /^thumbs\.db$/i.test(name);
@@ -122,7 +124,7 @@ export function UploadZone({
       ...added.map(({ file, path }) => {
         const typed = withMimeType(file);
         return {
-          id: `${file.name}-${file.size}-${crypto.randomUUID()}`,
+          id: `${file.name}-${file.size}-${newId()}`,
           file: typed,
           previewUrl: URL.createObjectURL(typed),
           path,
@@ -264,6 +266,8 @@ export function UploadZone({
               <GripVertical className="text-slate-300" size={18} />
               {item.file.type === 'application/pdf' ? (
                 <div className="file-thumb pdf-thumb"><FileText size={20} /></div>
+              ) : /\.xlsx?$/i.test(item.file.name) ? (
+                <div className="file-thumb excel-thumb"><FileSpreadsheet size={20} /></div>
               ) : /\.xml$/i.test(item.file.name) ? (
                 <div className="file-thumb xml-thumb"><FileCode size={20} /></div>
               ) : (

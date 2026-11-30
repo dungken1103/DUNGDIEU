@@ -1,17 +1,53 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import { LoginScreen, PendingScreen } from './components/AuthScreen';
+import { HomePage, type ModuleId } from './components/HomePage';
+import { InvoicePortalPage } from './components/InvoicePortalPage';
 import { AuthProvider, useAuth } from './lib/auth';
 import './styles.css';
+
+/** Màn hình theo địa chỉ: #/sao-ke = sao kê → MISA; còn lại = trang chủ (F5 vẫn giữ đúng màn hình). */
+const HASH_BY_MODULE: Record<ModuleId, string> = { statement: '#/sao-ke', invoices: '#/hoa-don' };
+const moduleFromHash = (): ModuleId | 'home' =>
+  (Object.entries(HASH_BY_MODULE).find(([, hash]) => hash === window.location.hash)?.[0] as ModuleId | undefined) || 'home';
 
 /** Chỉ vào được công cụ khi đã đăng nhập và tài khoản đã được duyệt. */
 function Root() {
   const { user } = useAuth();
+  const [screen, setScreen] = useState<ModuleId | 'home'>(moduleFromHash);
+  // Đã mở màn hình sao kê thì giữ nguyên (chỉ ẩn) khi về trang chủ — không mất bản đang làm.
+  const [statementMounted, setStatementMounted] = useState(screen === 'statement');
+
+  useEffect(() => {
+    const onHashChange = () => setScreen(moduleFromHash());
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+  useEffect(() => {
+    if (screen === 'statement') setStatementMounted(true);
+  }, [screen]);
+
+  const go = (next: ModuleId | 'home') => {
+    window.location.hash = next === 'home' ? '' : HASH_BY_MODULE[next];
+    setScreen(next);
+    window.scrollTo({ top: 0 });
+  };
+
   if (user === undefined) return <div className="auth-page"><span className="spinner" /></div>;
   if (!user) return <LoginScreen />;
   if (user.status !== 'ACTIVE') return <PendingScreen />;
-  return <App />;
+  return (
+    <>
+      {screen === 'home' && <HomePage onOpen={go} />}
+      {screen === 'invoices' && <InvoicePortalPage onHome={() => go('home')} />}
+      {statementMounted && (
+        <div hidden={screen !== 'statement'}>
+          <App onHome={() => go('home')} />
+        </div>
+      )}
+    </>
+  );
 }
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

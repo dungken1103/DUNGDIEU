@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Check, ChevronDown, KeyRound, Pencil, Plus, Power, Trash2 } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { ExcelFilterCell } from './ExcelFilter';
+import { useExcelFilter } from '../lib/excelFilter';
 
 type KeyStatus = 'ACTIVE' | 'EXHAUSTED' | 'INVALID' | 'DISABLED';
 
@@ -50,6 +52,11 @@ const formatTime = (value: string | null) => (value ? new Date(value).toLocaleSt
 export function KeysPanel() {
   const { isAdmin } = useAuth();
   const [editing, setEditing] = useState<{ id: number; label: string } | null>(null);
+  const keyValues = useCallback(({ row, index }: { row: ApiKeyRow; index: number }): Record<string, unknown> => ({
+    index: index + 1, label: row.label, key: row.maskedKey, status: STATUS_BADGE[row.status].label, today: row.callsToday, total: row.callsTotal,
+    lastUsed: formatTime(row.lastUsedAt), note: row.status === 'EXHAUSTED' ? `Dùng lại lúc ${formatTime(row.exhaustedUntil)}` : row.lastError,
+  }), []);
+  const excel = useExcelFilter(keyValues);
   const [keys, setKeys] = useState<ApiKeyRow[]>([]);
   const [events, setEvents] = useState<KeyEvent[]>([]);
   const [open, setOpen] = useState(false);
@@ -154,10 +161,15 @@ export function KeysPanel() {
                 <tr>
                   <th>#</th><th>TÊN</th><th>KEY</th><th>TRẠNG THÁI</th><th>HÔM NAY</th><th>TỔNG</th><th>DÙNG LẦN CUỐI</th><th>GHI CHÚ</th>{isAdmin && <th />}
                 </tr>
+                <tr>
+                  {['index', 'label', 'key', 'status', 'today', 'total', 'lastUsed', 'note', ...(isAdmin ? [''] : [])].map((name, index) => (
+                    <ExcelFilterCell key={index} name={name || undefined} rows={keys.map((row, i) => ({ row, index: i }))} state={excel} />
+                  ))}
+                </tr>
               </thead>
               <tbody>
                 {keys.length === 0 && <tr><td className="empty-table" colSpan={isAdmin ? 9 : 8}>Chưa có key.</td></tr>}
-                {keys.map((row, index) => (
+                {excel.apply(keys.map((row, index) => ({ row, index }))).map(({ row, index }) => (
                   <tr key={row.id}>
                     <td>{index + 1}</td>
                     <td className="font-semibold text-slate-700">

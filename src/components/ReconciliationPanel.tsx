@@ -3,6 +3,7 @@ import { AlertTriangle, CircleCheck, Eye, HelpCircle } from 'lucide-react';
 import type { Issue } from '../types/transaction';
 import type { Reconciliation } from '../lib/reconcile';
 import { formatMoney } from '../lib/text';
+import { ExcelTable } from './ExcelTable';
 
 interface ReconciliationPanelProps {
   reconciliation: Reconciliation;
@@ -48,17 +49,22 @@ export function ReconciliationPanel({ reconciliation, warnings, onOpenIssue }: R
                   </div>
                 </div>
               </div>
-              <table className="recon-table">
-                <thead>
-                  <tr><th /><th>In trên sao kê</th><th>Tính từ giao dịch</th><th /></tr>
-                </thead>
-                <tbody>
-                  <tr><td>Số dư đầu kỳ</td><td>{header.openingBalance === null ? '—' : formatMoney(header.openingBalance)}</td><td /><td /></tr>
-                  <tr><td>Tổng ghi nợ (chi)</td><td>{header.totalDebit === null ? '—' : formatMoney(header.totalDebit)}</td><td>{formatMoney(check.totalDebit)}</td><td><MatchIcon value={check.debitMatches} /></td></tr>
-                  <tr><td>Tổng ghi có (thu)</td><td>{header.totalCredit === null ? '—' : formatMoney(header.totalCredit)}</td><td>{formatMoney(check.totalCredit)}</td><td><MatchIcon value={check.creditMatches} /></td></tr>
-                  <tr><td>Số dư cuối kỳ</td><td>{header.closingBalance === null ? '—' : formatMoney(header.closingBalance)}</td><td>{check.computedClosing === null ? '—' : formatMoney(check.computedClosing)}</td><td><MatchIcon value={check.closingMatches} /></td></tr>
-                </tbody>
-              </table>
+              <ExcelTable
+                className="recon-table"
+                rowKey={(row) => row.label}
+                rows={[
+                  { label: 'Số dư đầu kỳ', printed: header.openingBalance, computed: null as number | null, ok: null as boolean | null },
+                  { label: 'Tổng ghi nợ (chi)', printed: header.totalDebit, computed: check.totalDebit, ok: check.debitMatches },
+                  { label: 'Tổng ghi có (thu)', printed: header.totalCredit, computed: check.totalCredit, ok: check.creditMatches },
+                  { label: 'Số dư cuối kỳ', printed: header.closingBalance, computed: check.computedClosing, ok: check.closingMatches },
+                ]}
+                columns={[
+                  { key: 'label', header: 'Chỉ tiêu', value: (row) => row.label },
+                  { key: 'printed', header: 'In trên sao kê', value: (row) => row.printed, render: (row) => (row.printed === null ? '—' : formatMoney(row.printed)) },
+                  { key: 'computed', header: 'Tính từ giao dịch', value: (row) => row.computed, render: (row) => (row.label === 'Số dư đầu kỳ' ? '' : row.computed === null ? '—' : formatMoney(row.computed)) },
+                  { key: 'ok', header: 'Khớp', value: (row) => (row.ok === null ? null : row.ok ? 'Khớp' : 'Lệch'), render: (row) => (row.label === 'Số dư đầu kỳ' ? null : <MatchIcon value={row.ok} />) },
+                ]}
+              />
             </div>
           );
         })}

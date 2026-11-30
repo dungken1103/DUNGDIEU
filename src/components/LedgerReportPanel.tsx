@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Play } from 'lucide-react';
 import { buildLedgerReport, type LedgerReport, type SideReport } from '../lib/ledgerReport';
 import { formatMoney } from '../lib/text';
+import { ExcelTable } from './ExcelTable';
 import type { Company, Transaction } from '../types/transaction';
 
 interface LedgerReportPanelProps {
@@ -10,7 +11,6 @@ interface LedgerReportPanelProps {
   ownNames: string[];
 }
 
-const LIST_LIMIT = 30;
 
 function Stat({ label, count, total }: { label: string; count: number; total: number }) {
   return (
@@ -39,16 +39,20 @@ function Side({ side, bankLabel }: { side: SideReport; bankLabel: string }) {
           Hóa đơn chưa thanh toán mà chưa thấy tiền ({side.openUnmatched.length})
         </summary>
         <div className="table-scroll mt-2">
-          <table className="transaction-table" style={{ minWidth: 560 }}>
-            <thead><tr><th>NGÀY</th><th>SỐ CT</th><th>SỐ HĐ</th><th>ĐỐI TƯỢNG</th><th>SỐ TIỀN</th></tr></thead>
-            <tbody>
-              {side.openUnmatched.slice(0, LIST_LIMIT).map((entry, index) => (
-                <tr key={index}><td>{entry.date}</td><td>{entry.voucherNo}</td><td>{entry.invoiceNo}</td><td>{entry.name}</td><td className="text-right">{formatMoney(entry.total)}</td></tr>
-              ))}
-              {side.openUnmatched.length === 0 && <tr><td className="empty-table" colSpan={5}>Không có.</td></tr>}
-            </tbody>
-          </table>
-          {side.openUnmatched.length > LIST_LIMIT && <div className="table-footer">Hiển thị {LIST_LIMIT} dòng lớn nhất.</div>}
+          <ExcelTable
+            style={{ minWidth: 560 }}
+            rows={side.openUnmatched}
+            rowKey={(_entry, index) => String(index)}
+            limit={200}
+            columns={[
+              { key: 'date', header: 'NGÀY', value: (entry) => entry.date },
+              { key: 'voucherNo', header: 'SỐ CT', value: (entry) => entry.voucherNo },
+              { key: 'invoiceNo', header: 'SỐ HĐ', value: (entry) => entry.invoiceNo },
+              { key: 'name', header: 'ĐỐI TƯỢNG', value: (entry) => entry.name },
+              { key: 'total', header: 'SỐ TIỀN', value: (entry) => entry.total, render: (entry) => formatMoney(entry.total), className: 'text-right' },
+            ]}
+          />
+
         </div>
       </details>
 
@@ -57,19 +61,18 @@ function Side({ side, bankLabel }: { side: SideReport; bankLabel: string }) {
           Dòng sao kê chưa ghép được hóa đơn nào ({side.bankUnmatched.length})
         </summary>
         <div className="table-scroll mt-2">
-          <table className="transaction-table" style={{ minWidth: 560 }}>
-            <thead><tr><th>NGÀY</th><th>SỐ TIỀN</th><th>DIỄN GIẢI</th></tr></thead>
-            <tbody>
-              {side.bankUnmatched.slice(0, LIST_LIMIT).map((transaction) => (
-                <tr key={transaction.id}>
-                  <td>{transaction.transactionDate}</td>
-                  <td className="text-right">{formatMoney(transaction.creditAmount || transaction.debitAmount)}</td>
-                  <td>{transaction.description}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {side.bankUnmatched.length > LIST_LIMIT && <div className="table-footer">Hiển thị {LIST_LIMIT} dòng lớn nhất.</div>}
+          <ExcelTable
+            style={{ minWidth: 560 }}
+            rows={side.bankUnmatched}
+            rowKey={(transaction) => transaction.id}
+            limit={200}
+            columns={[
+              { key: 'date', header: 'NGÀY', value: (transaction) => transaction.transactionDate },
+              { key: 'amount', header: 'SỐ TIỀN', value: (transaction) => transaction.creditAmount || transaction.debitAmount, render: (transaction) => formatMoney(transaction.creditAmount || transaction.debitAmount), className: 'text-right' },
+              { key: 'description', header: 'DIỄN GIẢI', value: (transaction) => transaction.description },
+            ]}
+          />
+
         </div>
       </details>
     </div>
@@ -83,37 +86,33 @@ function Airlines({ report }: { report: LedgerReport }) {
       <p className="eyebrow">HÃNG BAY / ĐỐI TÁC NẠP TIỀN THEO ĐỢT</p>
       <p className="muted mt-1 text-xs">Tiền chuyển cho hãng không bằng từng hóa đơn nên so tổng theo tháng. Dòng chi được nhận ra theo từ khóa trong diễn giải (sửa ở AIRLINE_GROUPS trong lib/ledgerReport.ts).</p>
       <div className="table-scroll mt-2">
-        <table className="transaction-table" style={{ minWidth: 560 }}>
-          <thead><tr><th>HÃNG</th><th>MUA (SỔ MUA HÀNG)</th><th>CHI (SAO KÊ)</th><th>CÒN NỢ (MUA − CHI)</th></tr></thead>
-          <tbody>
-            {report.airlines.map((airline) => (
-              <tr key={airline.label}>
-                <td className="font-semibold">{airline.label}</td>
-                <td className="text-right">{formatMoney(airline.bought)}</td>
-                <td className="text-right">{formatMoney(airline.paid)}</td>
-                <td className="text-right">{formatMoney(airline.bought - airline.paid)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <ExcelTable
+          style={{ minWidth: 560 }}
+          rows={report.airlines}
+          rowKey={(airline) => airline.label}
+          columns={[
+            { key: 'label', header: 'HÃNG', value: (airline) => airline.label, className: 'font-semibold' },
+            { key: 'bought', header: 'MUA (SỔ MUA HÀNG)', value: (airline) => airline.bought, render: (airline) => formatMoney(airline.bought), className: 'text-right' },
+            { key: 'paid', header: 'CHI (SAO KÊ)', value: (airline) => airline.paid, render: (airline) => formatMoney(airline.paid), className: 'text-right' },
+            { key: 'debt', header: 'CÒN NỢ (MUA − CHI)', value: (airline) => airline.bought - airline.paid, render: (airline) => formatMoney(airline.bought - airline.paid), className: 'text-right' },
+          ]}
+        />
       </div>
       {report.airlines.map((airline) => (
         <details className="mt-2" key={airline.label}>
           <summary className="cursor-pointer text-xs font-semibold text-slate-600">Theo tháng: {airline.label}</summary>
           <div className="table-scroll mt-2">
-            <table className="transaction-table" style={{ minWidth: 560 }}>
-              <thead><tr><th>THÁNG</th><th>MUA</th><th>CHI</th><th>CÒN NỢ LŨY KẾ</th></tr></thead>
-              <tbody>
-                {airline.months.map((month) => (
-                  <tr key={month.month}>
-                    <td>{month.month}</td>
-                    <td className="text-right">{formatMoney(month.bought)}</td>
-                    <td className="text-right">{formatMoney(month.paid)}</td>
-                    <td className="text-right">{formatMoney(month.balance)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <ExcelTable
+              style={{ minWidth: 560 }}
+              rows={airline.months}
+              rowKey={(month) => month.month}
+              columns={[
+                { key: 'month', header: 'THÁNG', value: (month) => month.month },
+                { key: 'bought', header: 'MUA', value: (month) => month.bought, render: (month) => formatMoney(month.bought), className: 'text-right' },
+                { key: 'paid', header: 'CHI', value: (month) => month.paid, render: (month) => formatMoney(month.paid), className: 'text-right' },
+                { key: 'balance', header: 'CÒN NỢ LŨY KẾ', value: (month) => month.balance, render: (month) => formatMoney(month.balance), className: 'text-right' },
+              ]}
+            />
           </div>
         </details>
       ))}

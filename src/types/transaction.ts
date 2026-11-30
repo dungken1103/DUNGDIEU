@@ -45,8 +45,17 @@ export interface Accounting {
   exportName?: string;
   /** Khoản thu: khách hàng trong sổ bán hàng có hóa đơn cùng ngày và cùng số tiền (nhiều khách thì cách nhau "; "). Chỉ để đối chiếu, không dùng làm đối tượng. */
   sameDayAmountObject?: string;
+  /** Loại phiếu do quy tắc chỉ định (bỏ trống = theo chiều tiền). */
+  voucherType?: VoucherType;
+  /** Khoản thu: mọi hóa đơn trong sổ bán hàng trùng số tiền, lệch ngày trong hạn (kể cả đã ghép khoản khác) — chế độ "Tất cả". */
+  sameDayAmountAll?: string[];
   /** Các trường người dùng đã sửa tay — gợi ý tự động không ghi đè. */
-  manual: { object?: boolean; debitAccount?: boolean; creditAccount?: boolean; reason?: boolean };
+  /** voucherType: người dùng bấm nút chuyển tiền gửi ↔ tiền mặt — giữ nguyên loại phiếu, không theo quy tắc. */
+  manual: { object?: boolean; debitAccount?: boolean; creditAccount?: boolean; reason?: boolean; voucherType?: boolean; excluded?: boolean };
+  /** Không xuất phiếu thu / chi (phí ngân hàng, lãi tiền gửi… theo từ khóa loại trừ, hoặc người dùng bấm "Loại trừ"). */
+  excluded?: boolean;
+  /** Từ khóa loại trừ đã khớp (để hiện lý do). */
+  excludedBy?: string;
   invoiceIds: string[];
 }
 
@@ -68,6 +77,8 @@ export interface Transaction {
   /** Phân loại GD chọn tay; trống thì dùng gợi ý theo từ khóa. */
   category?: string;
   accounting?: Accounting;
+  /** Trùng với giao dịch này (id) ở tệp sao kê khác cùng tài khoản — không xuất phiếu, không vào sao kê chi tiết. */
+  duplicateOf?: string;
 }
 
 export interface ExtractionResult {
@@ -106,7 +117,7 @@ export interface Invoice {
   notes: string[];
 }
 
-export type ObjectKind = 'CUSTOMER' | 'SUPPLIER';
+export type ObjectKind = 'CUSTOMER' | 'SUPPLIER' | 'EMPLOYEE';
 
 export interface CatalogObject {
   code: string;
@@ -118,6 +129,9 @@ export interface CatalogObject {
   isNew?: boolean;
 }
 
+/** Loại phiếu xuất ra (mỗi loại một file mẫu). */
+export type VoucherType = 'RECEIPT' | 'PAYMENT' | 'CASH_RECEIPT' | 'CASH_PAYMENT';
+
 export interface AccountingRule {
   id: string;
   keyword: string;
@@ -126,6 +140,13 @@ export interface AccountingRule {
   creditAccount: string;
   objectCode: string;
   reason: string;
+  /**
+   * File xuất: AUTO = theo chiều tiền (vào → Phiếu thu tiền gửi, ra → Phiếu chi tiền gửi);
+   * RECEIPT / PAYMENT = Phiếu thu / chi tiền gửi; CASH_RECEIPT / CASH_PAYMENT = Phiếu thu / chi tiền mặt.
+   */
+  voucherType?: 'AUTO' | VoucherType;
+  /** FIXED = dùng mã đối tượng ghi trong quy tắc; EMPLOYEE = mã của nhân viên có tên trong diễn giải (người chuyển tiền). */
+  objectSource?: 'FIXED' | 'EMPLOYEE';
 }
 
 export interface NumberingSettings {
@@ -145,6 +166,19 @@ export interface CompanySettings {
   amountOnlyMatch: 'SUGGEST' | 'AUTO';
   /** Cột "Khớp sổ bán hàng" của khoản thu: hóa đơn cùng số tiền, ngày hạch toán lệch tối đa bấy nhiêu ngày (0 = cùng ngày). */
   sameDayAmountToleranceDays: number;
+  /** Cột "Khớp sổ bán hàng": STRICT = mỗi hóa đơn ghép một khoản, chặn mã đại lý khác; ALL = liệt kê mọi hóa đơn trùng tiền trong hạn ngày. */
+  dayAmountColumnMode: 'STRICT' | 'ALL';
+  /** Từ khóa loại trừ khỏi phiếu thu / chi (cách nhau bằng `|`), vd "thu phi|phi in sao ke|interest payment". */
+  excludeKeywords?: string;
+}
+
+/** Tài khoản ngân hàng của chính công ty (file "Danh sách tài khoản ngân hàng" của phần mềm kế toán). */
+export interface BankAccount {
+  accountNumber: string;
+  bankName: string;
+  branch: string;
+  owner: string;
+  status: string;
 }
 
 /** Một dòng trong danh sách chứng từ Bán hàng / Mua hàng xuất từ phần mềm kế toán. */
@@ -153,6 +187,8 @@ export interface LedgerEntry {
   voucherNo: string;
   invoiceNo: string;
   name: string;
+  /** Mã khách hàng / nhà cung cấp trong phần mềm (file có cột "Mã khách hàng" / "Mã nhà cung cấp"). */
+  code?: string;
   total: number;
 }
 
@@ -168,6 +204,10 @@ export interface Company {
   name: string;
   customers: CatalogObject[];
   suppliers: CatalogObject[];
+  /** Danh sách nhân viên (công ty cũ có thể chưa có). */
+  employees?: CatalogObject[];
+  /** Tài khoản ngân hàng của công ty (công ty cũ có thể chưa có). */
+  bankAccounts?: BankAccount[];
   rules: AccountingRule[];
   settings: CompanySettings;
   sales: LedgerEntry[];

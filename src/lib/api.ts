@@ -1,6 +1,7 @@
 import axios from 'axios';
 
-export const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api';
+// Mặc định gọi /api cùng địa chỉ trang (Vite chuyển tiếp về backend — xem vite.config.ts); đặt VITE_API_URL nếu backend ở nơi khác.
+export const API_URL = import.meta.env.VITE_API_URL || '/api';
 
 export const api = axios.create({
   baseURL: API_URL,

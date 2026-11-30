@@ -19,7 +19,14 @@ export function ImagePreviewModal({ file, page, onClose }: ImagePreviewModalProp
           </div>
           <button className="icon-button" onClick={onClose} aria-label="Đóng" type="button"><X size={20} /></button>
         </div>
-        {file.file.type === 'application/pdf' ? (
+        {/\.xlsx?$/i.test(file.file.name) ? (
+          <div className="preview-content grid place-items-center p-6 text-center text-sm text-slate-600">
+            <div>
+              <p>Sao kê dạng Excel không xem trước được trong trình duyệt.</p>
+              <a className="button button-secondary mt-3" href={file.previewUrl} download={file.file.name}>Tải tệp Excel gốc để mở</a>
+            </div>
+          </div>
+        ) : file.file.type === 'application/pdf' ? (
           <iframe className="preview-content" src={`${file.previewUrl}#page=${page || 1}`} title={file.file.name} key={`${file.id}-${page}`} />
         ) : (
           <div className="preview-content image-canvas">

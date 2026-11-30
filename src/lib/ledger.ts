@@ -1,6 +1,6 @@
 import type { Company, LedgerEntry, Transaction } from '../types/transaction';
 import { extractAllNames, extractObjectName } from './objects';
-import { DAY_MS, formatMoney, nameKey, normalizeText, parseVnDate } from './text';
+import { DAY_MS, formatMoney, nameKey, normalizeText, parseVnDate, memoize } from './text';
 
 /** Khách lẻ trong sổ bán hàng không cho biết ai trả tiền. */
 const ANONYMOUS = /KHACH (HANG )?(KHONG LAY HOA DON|LE)\b/;
@@ -38,7 +38,20 @@ const GENERIC_WORDS = new Set([
   'HANG', 'KHONG', 'DU', 'LICH', 'VAN', 'TAI', 'XAY', 'DUNG', 'DAU', 'TU', 'KY', 'THUAT', 'TAP', 'DOAN', 'DIEN', 'LUC',
   'BAO', 'HIEM', 'NGAN', 'GROUP', 'SAN', 'XUAT', 'KINH', 'DOANH', 'PHAT', 'TRIEN', 'GIAO', 'DUC', 'TRUONG', 'BENH',
 ]);
-const coreWords = (name: string) => normalizeText(name).replace(/\(.*?\)/g, ' ').split(/[^A-Z0-9]+/).filter((word) => word && !LEGAL_WORDS.has(word));
+const coreWords = memoize((name: string): readonly string[] => normalizeText(name).replace(/\(.*?\)/g, ' ').split(/[^A-Z0-9]+/).filter((word) => word && !LEGAL_WORDS.has(word)));
+
+/**
+ * Các cụm tên riêng của một tên trong sổ (dạng " A B C " để tìm nguyên cụm trong diễn giải), tính sẵn một lần cho mỗi tên:
+ * tên đầy đủ, rồi bỏ dần địa danh ở cuối ("… VIỆT NAM", "… NGHỆ AN"); chỉ giữ cụm có phần đặc trưng ≥ 4 ký tự.
+ */
+const coreVariants = memoize((name: string): readonly string[] => {
+  const words = coreWords(name);
+  const variants = [words];
+  for (let end = words.length - 1; end > 0 && LOCATION_WORDS.has(words[end]); end -= 1) variants.push(words.slice(0, end));
+  return variants
+    .filter((variant) => variant.filter((word) => !LOCATION_WORDS.has(word) && !GENERIC_WORDS.has(word)).join('').length >= 4)
+    .map((variant) => ` ${variant.join(' ')} `);
+});
 
 const stripZeros = (value: string) => (value || '').replace(/\D/g, '').replace(/^0+(?=\d)/, '');
 
@@ -141,15 +154,7 @@ export function matchLedger(transaction: Transaction, company: Company, ownNames
   for (const entry of ledger) {
     const key = nameKey(entry.name);
     if (byCore.has(key)) continue;
-    const words = coreWords(entry.name);
-    // Bỏ địa danh ở cuối ("… VIỆT NAM", "… NGHỆ AN") nếu phần còn lại vẫn đủ đặc trưng.
-    const variants = [words];
-    for (let end = words.length - 1; end > 0 && LOCATION_WORDS.has(words[end]); end -= 1) variants.push(words.slice(0, end));
-    const found = variants.some((variant) => {
-      const distinctive = variant.filter((word) => !LOCATION_WORDS.has(word) && !GENERIC_WORDS.has(word));
-      return distinctive.join('').length >= 4 && padded.includes(` ${variant.join(' ')} `);
-    });
-    if (found) byCore.set(key, entry.name);
+    if (coreVariants(entry.name).some((variant) => padded.includes(variant))) byCore.set(key, entry.name);
   }
   if (byCore.size) {
     const groups = [...byCore.entries()].map(([key, name]) => {
@@ -358,4 +363,27 @@ export function matchIncoming(
     }
   }
   return result;
+}
+
+/**
+ * Chế độ "Tất cả" của cột "Khớp sổ bán hàng" (không lọc đúng sai, chỉ để kế toán tự đối chiếu), mỗi phần tử là một gạch đầu dòng:
+ * mọi hóa đơn cùng số tiền với khoản thu, ngày lệch trong hạn — kể cả hóa đơn đã ghép khoản khác, không xét mã đại lý.
+ * Chỉ xét số tiền và ngày: hóa đơn khác số tiền không bao giờ được liệt kê.
+ */
+export function allDayAmountMatches(transaction: Transaction, company: Company): string[] {
+  const amount = transaction.creditAmount || 0;
+  const date = parseVnDate(transaction.transactionDate);
+  if (!amount || !date) return [];
+  const tolerance = company.settings.sameDayAmountToleranceDays ?? DEFAULT_TOLERANCE_DAYS;
+  const gapOf = (entry: LedgerEntry) =>
+    Math.round(Math.abs((parseVnDate(entry.date)?.getTime() ?? Number.NaN) - date.getTime()) / DAY_MS);
+  const byGap = (a: LedgerEntry, b: LedgerEntry) => gapOf(a) - gapOf(b);
+  const invoiceText = (entry: LedgerEntry) => (entry.invoiceNo ? `HĐ ${entry.invoiceNo}, ` : '');
+
+  const sameAmount = company.sales
+    .filter((entry) => entry.total === amount && gapOf(entry) <= tolerance && !ANONYMOUS.test(normalizeText(entry.name)))
+    .sort(byGap);
+  return sameAmount.map(
+    (entry) => `${entry.name} (${invoiceText(entry)}ngày ${entry.date}, ${gapOf(entry) ? `lệch ${gapOf(entry)} ngày` : 'cùng ngày'})`,
+  );
 }

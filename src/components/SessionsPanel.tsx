@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Cloud, CloudOff, FolderOpen, History, LoaderCircle, Save, Trash2 } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
+import { matchesSearch } from '../lib/text';
+import { SearchInput } from './SearchInput';
 
 export interface SessionIssue {
   level: 'error' | 'warning';
@@ -17,9 +19,22 @@ export interface SessionSummary {
   errorCount: number;
   warningCount: number;
   fileNames: string[];
+  /** Từ phần đầu sao kê (backend cũ có thể chưa trả về). */
+  accountNumbers?: string[];
   transactionCount: number;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * Tên phiên hiển thị: thêm số tài khoản ngân hàng ở cuối nếu tên chưa có
+ * (phiên mới đã được đặt tên đủ; phiên cũ hoặc đổi tên tay thì bổ sung khi hiển thị).
+ */
+export function sessionTitle(session: Pick<SessionSummary, 'name' | 'accountNumbers'>) {
+  let title = session.name;
+  const accounts = (session.accountNumbers || []).filter((account) => !title.includes(account));
+  if (accounts.length) title += ` · TK ${accounts.join(', ')}`;
+  return title;
 }
 
 export type SaveState = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
@@ -43,17 +58,24 @@ interface SessionsPanelProps {
   onChange: (patch: Partial<CurrentSession>) => void;
   onSaveNow: () => void;
   onDeleted: (id: string) => void;
+  /** Công ty đang chọn: chỉ hiện bản lưu của công ty này (null = chưa chọn → hiện tất cả). */
+  companyId: string | null;
+  /** id → tên công ty, để ghi tên công ty khi xem bản của công ty khác. */
+  companyNames: Map<string, string>;
 }
 
 const formatTime = (value: string | Date) => new Date(value).toLocaleString('vi-VN', { dateStyle: 'short', timeStyle: 'short' });
 
 /** Phiên làm việc đã lưu của chính tài khoản + ghi chú / lưu ý cần sửa của phiên đang mở. */
-export function SessionsPanel({ current, saveState, savedAt, issues, refreshKey, opening, onOpen, onChange, onSaveNow, onDeleted }: SessionsPanelProps) {
+export function SessionsPanel({ current, saveState, savedAt, issues, refreshKey, opening, onOpen, onChange, onSaveNow, onDeleted, companyId, companyNames }: SessionsPanelProps) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
+  /** Xem cả bản lưu của công ty khác / chưa gán công ty. */
+  const [includeOthers, setIncludeOthers] = useState(false);
+  const [query, setQuery] = useState('');
 
   const load = useCallback(async () => {
     try {
@@ -78,7 +100,14 @@ export function SessionsPanel({ current, saveState, savedAt, issues, refreshKey,
   };
 
   const errors = issues.filter((issue) => issue.level === 'error').length;
-  const visible = showAll ? sessions : sessions.slice(0, 5);
+  // Chỉ bản lưu của công ty đang chọn (bản đang mở luôn hiện).
+  const ofCompany = companyId ? sessions.filter((session) => session.companyId === companyId || session.id === current?.id) : sessions;
+  const others = sessions.length - ofCompany.length;
+  const companyLabel = (id: string | null) => (id ? companyNames.get(id) || 'công ty đã xóa' : 'chưa gán công ty');
+  // Tìm theo tên bản lưu, số tài khoản, tên file, ghi chú, công ty, ngày.
+  const listed = (includeOthers ? sessions : ofCompany).filter((session) =>
+    matchesSearch(query, session.name, session.note, session.fileNames, session.accountNumbers, companyLabel(session.companyId), new Date(session.updatedAt).toLocaleDateString('vi-VN')));
+  const visible = showAll || query.trim() ? listed : listed.slice(0, 5);
 
   return (
     <section className="card">
@@ -122,14 +151,24 @@ export function SessionsPanel({ current, saveState, savedAt, issues, refreshKey,
 
       {error && <div className="error-banner mt-3" role="alert">{error}</div>}
 
+      {(includeOthers ? sessions : ofCompany).length > 5 && (
+        <SearchInput className="mt-4 w-full sm:w-96" value={query} onChange={setQuery} placeholder="Tìm bản lưu theo tên, số tài khoản, tên file, ngày…" count={listed.length} />
+      )}
       <ul className="mt-4 space-y-2">
-        {!sessions.length && <li className="muted text-sm">Chưa có phiên nào. Bóc tách sao kê xong sẽ tự tạo phiên.</li>}
+        {query.trim() && !listed.length && <li className="muted text-sm">Không có bản lưu nào khớp "{query}".</li>}
+        {!query.trim() && !listed.length && (
+          <li className="muted text-sm">
+            {companyId ? `Chưa có bản lưu nào của ${companyLabel(companyId)}.` : 'Chưa có phiên nào.'} Bóc tách sao kê xong sẽ tự tạo phiên.
+          </li>
+        )}
         {visible.map((session) => {
           const isCurrent = session.id === current?.id;
           return (
             <li className={`session-row ${isCurrent ? 'session-row-current' : ''}`} key={session.id}>
               <div className="min-w-0 flex-1">
-                <div className="truncate font-semibold text-slate-700">{session.name}{isCurrent && <span className="badge badge-info ml-2">Đang mở</span>}</div>
+                <div className="truncate font-semibold text-slate-700" title={sessionTitle(session)}>{sessionTitle(session)}{isCurrent && <span className="badge badge-info ml-2">Đang mở</span>}
+                  {companyId && session.companyId !== companyId && <span className="badge badge-neutral ml-2" title="Mở bản này sẽ chuyển sang công ty của bản lưu">{companyLabel(session.companyId)}</span>}
+                </div>
                 <div className="muted truncate text-xs">
                   {session.transactionCount} giao dịch · {session.fileNames.join(', ') || '—'} · sửa lần cuối {formatTime(session.updatedAt)}
                 </div>
@@ -168,9 +207,17 @@ export function SessionsPanel({ current, saveState, savedAt, issues, refreshKey,
           );
         })}
       </ul>
-      {sessions.length > 5 && (
-        <button className="link-button mt-2" onClick={() => setShowAll(!showAll)} type="button">{showAll ? 'Thu gọn' : `Xem tất cả ${sessions.length} phiên`}</button>
-      )}
+      <div className="mt-2 flex flex-wrap items-center gap-4">
+        {listed.length > 5 && (
+          <button className="link-button" onClick={() => setShowAll(!showAll)} type="button">{showAll ? 'Thu gọn' : `Xem tất cả ${listed.length} phiên`}</button>
+        )}
+        {companyId && others > 0 && (
+          <label className="flex items-center gap-2 text-xs text-slate-500">
+            <input type="checkbox" checked={includeOthers} onChange={(event) => setIncludeOthers(event.target.checked)} />
+            Hiện cả {others} bản của công ty khác / chưa gán công ty
+          </label>
+        )}
+      </div>
     </section>
   );
 }

@@ -1,13 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, Eye, Filter } from 'lucide-react';
 import { ExpandableText } from './ExpandableText';
-import type { Accounting, Company, Invoice, ObjectStatus, TableMode, Transaction } from '../types/transaction';
-import { directionOf } from '../lib/accounting';
+import type { Accounting, Company, Invoice, ObjectStatus, TableMode, Transaction, VoucherType } from '../types/transaction';
+import { CASH_ACCOUNT, directionOf } from '../lib/accounting';
 import { CATEGORIES, categoryOf, suggestCategory } from '../lib/categories';
 import { invoiceLabel } from '../lib/invoices';
-import { extractAllNames } from '../lib/objects';
+import { buildCatalogIndex, extractAllNames } from '../lib/objects';
+import { voucherTypeOf } from '../lib/vouchers';
 import { fieldLabel, type RowCheck } from '../lib/reconcile';
-import { formatMoney } from '../lib/text';
+import { formatMoney, matchesSearch } from '../lib/text';
+import { SearchInput } from './SearchInput';
+import { ExcelFilterCell, ExcelFilterStatus } from './ExcelFilter';
+import { useExcelFilter } from '../lib/excelFilter';
 
 interface TransactionTableProps {
   transactions: Transaction[];
@@ -23,15 +27,34 @@ interface TransactionTableProps {
   onChange: (transactions: Transaction[]) => void;
   onPreview: (fileIndex: number, page: number) => void;
   onResuggest: () => void;
+  /** Đang gợi ý hạch toán (đã xong / tổng) — nút "Gợi ý lại" hiện tiến độ. */
+  suggesting?: { done: number; total: number } | null;
+  /** Kết quả lần "Gợi ý lại" gần nhất (hiện cạnh nút vài giây). */
+  resuggestMessage?: string;
   /** Ghi nhớ mã đã chọn cho một tên khớp nhiều mã. */
   onPreferCode: (objectName: string, code: string) => void;
+  /** "+ Quy tắc": tạo quy tắc hạch toán mới từ một dòng giao dịch. */
+  onCreateRule?: (transaction: Transaction) => void;
   focusId?: string;
 }
 
-type ReviewFilter = 'ALL' | 'PROBLEMS' | 'UNCERTAIN' | 'IN' | 'OUT';
-type AccountingFilter = 'ALL' | 'MISSING_ACCOUNT' | 'NEW' | 'UNRESOLVED' | 'IN' | 'OUT';
+type ReviewFilter = 'ALL' | 'PROBLEMS' | 'UNCERTAIN' | 'IN' | 'OUT' | 'DUPLICATE';
+/** Lọc theo loại phiếu sẽ xuất: thu / chi tiền gửi (ngân hàng), thu / chi tiền mặt. */
+type AccountingFilter = 'ALL' | 'MISSING_ACCOUNT' | 'NEW' | 'UNRESOLVED' | VoucherType | 'EXCLUDED';
 
 const PAGE_SIZE = 100;
+
+const VOUCHER_LABELS: Record<VoucherType, string> = {
+  RECEIPT: 'Thu tiền gửi',
+  PAYMENT: 'Chi tiền gửi',
+  CASH_RECEIPT: 'Thu tiền mặt',
+  CASH_PAYMENT: 'Chi tiền mặt',
+};
+
+/** Tên loại phiếu (để lọc cột "Loại phiếu"). */
+const VOUCHER_TYPE_LABELS: Record<VoucherType, string> = {
+  RECEIPT: 'Phiếu thu tiền gửi', PAYMENT: 'Phiếu chi tiền gửi', CASH_RECEIPT: 'Phiếu thu tiền mặt', CASH_PAYMENT: 'Phiếu chi tiền mặt',
+};
 
 const STATUS_LABELS: Record<ObjectStatus, [string, string]> = {
   MATCHED: ['Khớp danh mục', 'badge-ok'],
@@ -59,12 +82,17 @@ export function TransactionTable({
   onChange,
   onPreview,
   onResuggest,
+  suggesting,
+  resuggestMessage,
   onPreferCode,
+  onCreateRule,
   focusId,
 }: TransactionTableProps) {
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('ALL');
   const [accountingFilter, setAccountingFilter] = useState<AccountingFilter>('ALL');
   const [page, setPage] = useState(0);
+  const [query, setQuery] = useState('');
+
   const [applyToSameName, setApplyToSameName] = useState(true);
 
   const sttById = useMemo(() => new Map(transactions.map((item, index) => [item.id, index + 1])), [transactions]);
@@ -74,13 +102,69 @@ export function TransactionTable({
     [transactions, ownNames],
   );
   const objectOptions = useMemo(
-    () => (company ? [...company.customers, ...company.suppliers] : []),
+    () => (company ? [...company.customers, ...company.suppliers, ...(company.employees || [])] : []),
     [company],
   );
 
-  const visibleRows = useMemo(
+  // Loại phiếu sẽ xuất của từng dòng (cùng cách tính với lúc xuất file).
+  const catalog = useMemo(() => buildCatalogIndex(company), [company]);
+  const voucherTypeById = useMemo(
+    () => new Map(transactions.map((item) => [item.id, voucherTypeOf(item, catalog)])),
+    [transactions, catalog],
+  );
+  // Đếm theo loại phiếu — không tính dòng loại trừ (không xuất phiếu).
+  const excludedCount = useMemo(() => transactions.filter((item) => item.accounting?.excluded).length, [transactions]);
+  const voucherCounts = useMemo(() => {
+    const counts = new Map<VoucherType, number>();
+    for (const item of transactions) {
+      if (item.accounting?.excluded) continue;
+      const type = voucherTypeById.get(item.id)!;
+      counts.set(type, (counts.get(type) || 0) + 1);
+    }
+    return counts;
+  }, [transactions, voucherTypeById]);
+
+  // Lọc kiểu Excel theo từng cột — mỗi chế độ (Kiểm tra số liệu / Hạch toán) một bộ lọc riêng.
+  const reviewValues = useCallback((transaction: Transaction): Record<string, unknown> => ({
+    stt: sttById.get(transaction.id), date: transaction.transactionDate, doc: transaction.documentNo, desc: transaction.description,
+    names: namesById.get(transaction.id), category: categoryOf(transaction), debit: transaction.debitAmount, credit: transaction.creditAmount,
+    balance: transaction.balance, page: transaction.pageNumber,
+  }), [sttById, namesById]);
+  const accountingValues = useCallback((transaction: Transaction): Record<string, unknown> => {
+    const a = transaction.accounting;
+    return {
+      stt: sttById.get(transaction.id), date: transaction.transactionDate, desc: transaction.description, names: namesById.get(transaction.id),
+      credit: transaction.creditAmount, debit: transaction.debitAmount,
+      // Đối tượng: 'mã — tên' (danh sách lọc gom theo đối tượng).
+      object: [a?.objectCode, a?.exportName || a?.objectName].filter(Boolean).join(' — '),
+      sameDay: company?.settings.dayAmountColumnMode === 'ALL' ? a?.sameDayAmountAll : a?.sameDayAmountObject,
+      debitAccount: a?.debitAccount, creditAccount: a?.creditAccount, reason: a?.reason,
+      invoices: (a?.invoiceIds || []).map((id) => invoicesById.get(id)).filter(Boolean).map((invoice) => `${invoiceLabel(invoice!)} ${invoice!.sellerName || ''}`),
+      voucherNo: voucherNos.get(transaction.id), voucherType: VOUCHER_TYPE_LABELS[voucherTypeById.get(transaction.id) || 'PAYMENT'],
+    };
+  }, [sttById, namesById, company, invoicesById, voucherNos, voucherTypeById]);
+  // Dữ liệu gợi ý cụm chữ cho ô tìm nhanh: diễn giải + tên đối tượng (gom trùng, đếm số dòng).
+  const searchSuggestions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of transactions) {
+      for (const text of [item.description, item.accounting?.exportName || item.accounting?.objectName]) {
+        if (text) counts.set(text, (counts.get(text) || 0) + 1);
+      }
+    }
+    return [...counts.entries()].map(([value, count]) => ({ value, count }));
+  }, [transactions]);
+  const reviewExcel = useExcelFilter(reviewValues);
+  const accountingExcel = useExcelFilter(accountingValues);
+  const excel = mode === 'REVIEW' ? reviewExcel : accountingExcel;
+
+  const baseRows = useMemo(
     () =>
       transactions.filter((transaction) => {
+        if (query.trim()) {
+          const a = transaction.accounting;
+          if (!matchesSearch(query, transaction.transactionDate, transaction.documentNo, transaction.description, transaction.debitAmount, transaction.creditAmount,
+            a?.objectName, a?.objectCode, a?.exportName, a?.debitAccount, a?.creditAccount, a?.reason, a?.ledgerRef)) return false;
+        }
         const direction = directionOf(transaction);
         if (mode === 'REVIEW') {
           const check = checks.get(transaction.id);
@@ -88,24 +172,28 @@ export function TransactionTable({
           if (reviewFilter === 'UNCERTAIN') return transaction.uncertainFields.length > 0 && !transaction.confirmed;
           if (reviewFilter === 'IN') return direction === 'IN';
           if (reviewFilter === 'OUT') return direction === 'OUT';
+          if (reviewFilter === 'DUPLICATE') return !!transaction.duplicateOf;
           return true;
         }
         const accounting = transaction.accounting;
+        if (accountingFilter === 'EXCLUDED') return !!accounting?.excluded;
+        // Dòng loại trừ / trùng không xuất phiếu: chỉ hiện ở "Tất cả" (và "Đã loại trừ").
+        if (accountingFilter !== 'ALL' && (accounting?.excluded || transaction.duplicateOf)) return false;
         if (accountingFilter === 'MISSING_ACCOUNT') return !accounting?.debitAccount || !accounting?.creditAccount;
         if (accountingFilter === 'NEW') return accounting?.objectStatus === 'NEW';
         if (accountingFilter === 'UNRESOLVED') return !accounting?.objectCode;
-        if (accountingFilter === 'IN') return direction === 'IN';
-        if (accountingFilter === 'OUT') return direction === 'OUT';
+        if (accountingFilter !== 'ALL') return voucherTypeById.get(transaction.id) === accountingFilter;
         return true;
       }),
-    [transactions, checks, mode, reviewFilter, accountingFilter],
+    [transactions, checks, mode, reviewFilter, accountingFilter, voucherTypeById, query],
   );
+  const visibleRows = useMemo(() => excel.apply(baseRows), [excel, baseRows]);
 
   const pageCount = Math.max(1, Math.ceil(visibleRows.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount - 1);
   const pageRows = visibleRows.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE);
 
-  useEffect(() => setPage(0), [mode, reviewFilter, accountingFilter]);
+  useEffect(() => setPage(0), [mode, reviewFilter, accountingFilter, query, excel.filters, excel.sort]);
 
   useEffect(() => {
     if (!focusId) return;
@@ -151,8 +239,47 @@ export function TransactionTable({
     );
   };
 
+  /**
+   * Nút cuối dòng: chuyển phiếu tiền gửi ↔ tiền mặt. Thu tiền gửi ↔ Phiếu chi tiền mặt (tiền mặt nộp vào ngân hàng),
+   * chi tiền gửi ↔ Phiếu thu tiền mặt (rút tiền về quỹ). TK Nợ / Có đổi theo loại phiếu mới; quy tắc không ghi đè lại.
+   */
+  /** Nút cuối dòng: loại trừ khỏi phiếu thu / chi (hoặc bỏ loại trừ). Lựa chọn tay được giữ khi "Gợi ý lại". */
+  const toggleExcluded = (transaction: Transaction) =>
+    replace(transaction.id, (item) => item.accounting
+      ? { ...item, accounting: { ...item.accounting, excluded: !item.accounting.excluded, excludedBy: undefined, manual: { ...item.accounting.manual, excluded: true } } }
+      : item);
+
+  const toggleCash = (transaction: Transaction) => {
+    const current = voucherTypeById.get(transaction.id);
+    const incoming = directionOf(transaction) === 'IN';
+    const toCash = current === 'RECEIPT' || current === 'PAYMENT';
+    const target: VoucherType = toCash ? (incoming ? 'CASH_PAYMENT' : 'CASH_RECEIPT') : incoming ? 'RECEIPT' : 'PAYMENT';
+    const bank = company?.settings.bankAccountCode || '1121';
+    // Phía ngân hàng theo chiều tiền; phía còn lại là TK tiền mặt (phiếu tiền mặt) hoặc để trống chờ quy tắc / điền tay.
+    const accounts = incoming
+      ? { debitAccount: bank, creditAccount: toCash ? CASH_ACCOUNT : '' }
+      : { debitAccount: toCash ? CASH_ACCOUNT : '', creditAccount: bank };
+    replace(transaction.id, (item) => item.accounting
+      ? { ...item, accounting: { ...item.accounting, voucherType: target, ...accounts, manual: { ...item.accounting.manual, voucherType: true, debitAccount: false, creditAccount: false } } }
+      : item);
+  };
+
   const setObjectCode = (id: string, code: string) =>
     updateAccounting(id, { objectCode: code.trim(), objectStatus: code.trim() ? 'MANUAL' : 'NONE', candidates: [], exportName: undefined }, { object: true });
+
+  const duplicateCount = transactions.filter((transaction) => transaction.duplicateOf).length;
+  /** Bỏ đánh dấu trùng: đây là giao dịch thật, xuất phiếu bình thường. */
+  const clearDuplicate = (id: string) => onChange(transactions.map((item) => (item.id === id ? { ...item, duplicateOf: undefined } : item)));
+  /** Nhãn "Trùng" dưới STT: trùng với dòng nào, nút bỏ đánh dấu. */
+  const duplicateBadge = (transaction: Transaction) =>
+    transaction.duplicateOf ? (
+      <div className="mt-1 flex flex-col items-start gap-0.5">
+        <span className="badge badge-warn" title={`Cùng ngày, số tiền, số chứng từ với dòng ${sttById.get(transaction.duplicateOf) ?? '?'} ở tệp sao kê khác — không xuất phiếu.`}>
+          Trùng dòng {sttById.get(transaction.duplicateOf) ?? '?'}
+        </span>
+        <button className="link-button text-[11px]" onClick={() => clearDuplicate(transaction.id)} type="button">Không trùng</button>
+      </div>
+    ) : null;
 
   const reviewFilters: [ReviewFilter, string][] = [
     ['ALL', 'Tất cả'],
@@ -160,14 +287,18 @@ export function TransactionTable({
     ['UNCERTAIN', 'AI không chắc'],
     ['IN', 'Tiền vào'],
     ['OUT', 'Tiền ra'],
+    ...(duplicateCount ? [['DUPLICATE', `Trùng giữa các tệp (${duplicateCount})`] as [ReviewFilter, string]] : []),
   ];
   const accountingFilters: [AccountingFilter, string][] = [
     ['ALL', 'Tất cả'],
     ['MISSING_ACCOUNT', 'Thiếu TK Nợ/Có'],
     ['UNRESOLVED', 'Chưa có đối tượng'],
     ['NEW', 'Đối tượng mới'],
-    ['IN', 'Tiền vào'],
-    ['OUT', 'Tiền ra'],
+    ['RECEIPT', `Thu tiền gửi (${voucherCounts.get('RECEIPT') || 0})`],
+    ['PAYMENT', `Chi tiền gửi (${voucherCounts.get('PAYMENT') || 0})`],
+    ['CASH_RECEIPT', `Thu tiền mặt (${voucherCounts.get('CASH_RECEIPT') || 0})`],
+    ['CASH_PAYMENT', `Chi tiền mặt (${voucherCounts.get('CASH_PAYMENT') || 0})`],
+    ['EXCLUDED', `Đã loại trừ (${excludedCount})`],
   ];
 
   return (
@@ -175,7 +306,6 @@ export function TransactionTable({
       <div className="p-5 sm:p-6">
         <div className="section-heading">
           <div>
-            <p className="eyebrow">BƯỚC 2 · BƯỚC 3</p>
             <h2>{mode === 'REVIEW' ? 'Kiểm tra số liệu' : 'Hạch toán'}</h2>
             <p className="muted mt-1">
               {mode === 'REVIEW'
@@ -190,6 +320,16 @@ export function TransactionTable({
         </div>
 
         <div className="mt-5 flex flex-wrap items-center gap-2">
+          <SearchInput
+            className="w-full sm:w-80"
+            value={query}
+            onChange={setQuery}
+            placeholder="Tìm diễn giải, số tiền, đối tượng, mã, TK…"
+            suggestFrom={searchSuggestions}
+            count={visibleRows.length}
+            total={transactions.length}
+          />
+          <ExcelFilterStatus state={excel} shown={visibleRows.length} total={baseRows.length} />
           <Filter size={16} className="mr-1 text-slate-400" />
           {mode === 'REVIEW'
             ? reviewFilters.map(([value, label]) => (
@@ -204,7 +344,12 @@ export function TransactionTable({
                 <input type="checkbox" checked={applyToSameName} onChange={(event) => setApplyToSameName(event.target.checked)} />
                 Sửa một dòng áp dụng cho các dòng cùng tên
               </label>
-              <button className="button button-ghost" onClick={onResuggest} disabled={!company} type="button">Gợi ý lại</button>
+              {resuggestMessage && !suggesting && <span className="text-xs font-semibold text-emerald-700" role="status">✓ {resuggestMessage}</span>}
+              <button className="button button-ghost" onClick={onResuggest} disabled={!company || !!suggesting} type="button" title="Gợi ý lại đối tượng, TK, loại phiếu theo danh mục / sổ / quy tắc mới nhất (giữ nguyên ô đã sửa tay)">
+                {suggesting ? (
+                  <><span className="spinner spinner-dark" /> Đang gợi ý… {suggesting.total ? Math.round((suggesting.done / suggesting.total) * 100) : 0}%</>
+                ) : 'Gợi ý lại'}
+              </button>
             </>
           )}
         </div>
@@ -224,6 +369,11 @@ export function TransactionTable({
               <tr>
                 <th>STT</th><th>Ngày</th><th>Số CT</th><th>Diễn giải</th><th>Tên người / công ty</th><th>Phân loại</th><th className="text-right">Ghi nợ (chi)</th><th className="text-right">Ghi có (thu)</th><th className="text-right">Số dư</th><th>Nguồn</th><th />
               </tr>
+              <tr>
+                {['stt', 'date', 'doc', 'desc', 'names', 'category', 'debit', 'credit', 'balance', 'page', ''].map((name, index) => (
+                  <ExcelFilterCell key={index} name={name || undefined} rows={baseRows} state={reviewExcel} />
+                ))}
+              </tr>
             </thead>
             <tbody>
               {pageRows.map((transaction) => {
@@ -237,8 +387,8 @@ export function TransactionTable({
                       ? 'row-uncertain'
                       : '';
                 return (
-                  <tr className={`${rowClass} ${focusId === transaction.id ? 'row-focus' : ''}`} key={transaction.id} id={`row-${transaction.id}`}>
-                    <td className="text-slate-400">{sttById.get(transaction.id)}</td>
+                  <tr className={`${rowClass} ${transaction.duplicateOf ? 'row-excluded' : ''} ${focusId === transaction.id ? 'row-focus' : ''}`} key={transaction.id} id={`row-${transaction.id}`}>
+                    <td className="text-slate-400">{sttById.get(transaction.id)}{duplicateBadge(transaction)}</td>
                     <td><Editable highlight={uncertain.has('transactionDate')} value={transaction.transactionDate} onChange={(value) => updateText(transaction.id, 'transactionDate', value)} /></td>
                     <td><Editable highlight={uncertain.has('documentNo')} value={transaction.documentNo} onChange={(value) => updateText(transaction.id, 'documentNo', value)} /></td>
                     <td className="min-w-64"><Editable highlight={uncertain.has('description')} value={transaction.description} onChange={(value) => updateText(transaction.id, 'description', value)} multiline /></td>
@@ -282,20 +432,30 @@ export function TransactionTable({
           <table className="transaction-table accounting-table">
             <thead>
               <tr>
-                <th>STT</th><th>Ngày</th><th>Diễn giải</th><th>Tên người / công ty</th><th className="text-right">Thu</th><th className="text-right">Chi</th><th>Đối tượng</th><th>Khớp sổ bán hàng (cùng số tiền, lệch ngày trong hạn)</th><th>TK Nợ</th><th>TK Có</th><th>Lý do thu/chi</th><th>Hóa đơn</th><th>Số CT</th>
+                <th>STT</th><th>Ngày</th><th>Diễn giải</th><th>Tên người / công ty</th><th className="text-right">Thu</th><th className="text-right">Chi</th><th>Đối tượng</th><th title={company?.settings.dayAmountColumnMode === 'ALL' ? 'Tất cả hóa đơn trùng tiền + ngày trong hạn (tham khảo)' : 'Hóa đơn cùng số tiền, lệch ngày trong hạn (đã lọc)'}>Khớp sổ bán hàng{company?.settings.dayAmountColumnMode === 'ALL' ? ' (tất cả)' : ''}</th><th>TK Nợ</th><th>TK Có</th><th>Diễn giải lý do</th><th>Hóa đơn</th><th>Số CT</th><th>Loại phiếu</th>
+              </tr>
+              <tr>
+                {['stt', 'date', 'desc', 'names', 'credit', 'debit', 'object', 'sameDay', 'debitAccount', 'creditAccount', 'reason', 'invoices', 'voucherNo', 'voucherType'].map((name) => (
+                  <ExcelFilterCell key={name} name={name} rows={baseRows} state={accountingExcel} />
+                ))}
               </tr>
             </thead>
             <tbody>
               {pageRows.map((transaction) => {
                 const accounting = transaction.accounting;
                 const [statusLabel, statusClass] = STATUS_LABELS[accounting?.objectStatus || 'NONE'];
-                const missing = !accounting?.debitAccount || !accounting?.creditAccount;
+                const missing = !accounting?.excluded && !transaction.duplicateOf && (!accounting?.debitAccount || !accounting?.creditAccount);
                 const invoices = (accounting?.invoiceIds || []).map((id) => invoicesById.get(id)).filter((item): item is Invoice => !!item);
                 return (
-                  <tr className={`${missing ? 'row-uncertain' : ''} ${focusId === transaction.id ? 'row-focus' : ''}`} key={transaction.id} id={`row-${transaction.id}`}>
-                    <td className="text-slate-400">{sttById.get(transaction.id)}</td>
+                  <tr className={`${missing ? 'row-uncertain' : ''} ${accounting?.excluded || transaction.duplicateOf ? 'row-excluded' : ''} ${focusId === transaction.id ? 'row-focus' : ''}`} key={transaction.id} id={`row-${transaction.id}`}>
+                    <td className="text-slate-400">{sttById.get(transaction.id)}{duplicateBadge(transaction)}</td>
                     <td className="whitespace-nowrap">{transaction.transactionDate}</td>
-                    <td className="max-w-72"><div className="truncate-2" title={transaction.description}>{transaction.description}</div></td>
+                    <td className="max-w-72">
+                      <ExpandableText text={transaction.description} lines={2} />
+                      {onCreateRule && (
+                        <button className="link-button mt-0.5 text-[11px]" onClick={() => onCreateRule(transaction)} title="Tạo quy tắc hạch toán cho các giao dịch có diễn giải giống dòng này" type="button">+ Quy tắc</button>
+                      )}
+                    </td>
                     <td className="max-w-48"><NameCell names={namesById.get(transaction.id) || []} description={transaction.description} /></td>
                     <td className="text-right text-emerald-700">{transaction.creditAmount ? formatMoney(transaction.creditAmount) : ''}</td>
                     <td className="text-right text-rose-700">{transaction.debitAmount ? formatMoney(transaction.debitAmount) : ''}</td>
@@ -322,23 +482,62 @@ export function TransactionTable({
                             <Editable value={accounting.objectCode} list="object-codes" placeholder="Nhập mã" onChange={(value) => setObjectCode(transaction.id, value)} />
                           )}
                           <span className={`badge ${statusClass}`} title={accounting.ledgerRef}>{statusLabel}</span>
-                          {accounting.exportName && <ExpandableText className="text-[10px] font-semibold text-emerald-700" prefix="Xuất file: " text={accounting.exportName} />}
+                          {accounting.exportName && <ExpandableText className="text-[10px] font-semibold text-emerald-700" prefix="Tên trong sổ: " text={accounting.exportName} />}
                           {accounting.ledgerRef && <ExpandableText className="text-[10px] text-slate-500" text={accounting.ledgerRef} />}
                         </>
                       )}
                     </td>
                     <td className="max-w-48 text-[11px] font-semibold text-emerald-700">
-                      {accounting?.sameDayAmountObject && <ExpandableText text={accounting.sameDayAmountObject} />}
+                      {company?.settings.dayAmountColumnMode === 'ALL' ? (
+                        !!accounting?.sameDayAmountAll?.length && (
+                          <ul className="list-disc space-y-0.5 pl-4">
+                            {accounting.sameDayAmountAll.map((item) => <li key={item}><ExpandableText text={item} /></li>)}
+                          </ul>
+                        )
+                      ) : (
+                        accounting?.sameDayAmountObject && <ExpandableText text={accounting.sameDayAmountObject} />
+                      )}
                     </td>
                     <td><Editable highlight={!accounting?.debitAccount} value={accounting?.debitAccount || ''} placeholder="TK" onChange={(value) => updateAccounting(transaction.id, { debitAccount: value.trim() }, { debitAccount: true })} /></td>
                     <td><Editable highlight={!accounting?.creditAccount} value={accounting?.creditAccount || ''} placeholder="TK" onChange={(value) => updateAccounting(transaction.id, { creditAccount: value.trim() }, { creditAccount: true })} /></td>
                     <td className="min-w-40"><Editable value={accounting?.reason || ''} placeholder="—" onChange={(value) => updateAccounting(transaction.id, { reason: value }, { reason: true })} /></td>
-                    <td className="max-w-40 text-[10px]">{invoices.map((invoice) => <div key={invoice.id} className="truncate" title={invoice.sellerName || ''}>{invoiceLabel(invoice)}</div>)}</td>
+                    <td className="max-w-40 text-[10px]">{invoices.map((invoice) => <ExpandableText key={invoice.id} text={`${invoiceLabel(invoice)}${invoice.sellerName ? ` — ${invoice.sellerName}` : ''}`} />)}</td>
                     <td className="whitespace-nowrap font-medium text-slate-600">{voucherNos.get(transaction.id) || ''}</td>
+                    <td className="whitespace-nowrap">
+                      {(() => {
+                        const type = voucherTypeById.get(transaction.id) || 'PAYMENT';
+                        const cash = type === 'CASH_RECEIPT' || type === 'CASH_PAYMENT';
+                        const incoming = directionOf(transaction) === 'IN';
+                        const targetLabel = cash ? (incoming ? 'Phiếu thu tiền gửi' : 'Phiếu chi tiền gửi') : incoming ? 'Phiếu chi tiền mặt (nộp tiền vào ngân hàng)' : 'Phiếu thu tiền mặt (rút tiền về quỹ)';
+                        if (accounting?.excluded) {
+                          return (
+                            <>
+                              <div className="text-[11px] font-semibold text-slate-500" title={accounting.excludedBy ? `Khớp từ khóa loại trừ "${accounting.excludedBy}"` : 'Loại trừ bằng tay'}>
+                                Không xuất phiếu{accounting.excludedBy ? ` · "${accounting.excludedBy}"` : ' · chọn tay'}
+                              </div>
+                              <button className="link-button text-[11px]" onClick={() => toggleExcluded(transaction)} type="button">↺ Bỏ loại trừ</button>
+                            </>
+                          );
+                        }
+                        return (
+                          <>
+                            <div className={`text-[11px] font-semibold ${cash ? 'text-amber-700' : 'text-slate-600'}`}>
+                              {VOUCHER_LABELS[type]}{accounting?.manual?.voucherType ? ' · chọn tay' : ''}
+                            </div>
+                            <button className="link-button text-[11px]" onClick={() => toggleCash(transaction)} title={`Chuyển sang ${targetLabel}`} type="button">
+                              {cash ? '⇄ Về tiền gửi' : '⇄ Sang tiền mặt'}
+                            </button>
+                            <button className="link-button ml-2 text-[11px] text-slate-500" onClick={() => toggleExcluded(transaction)} title="Không xuất dòng này vào phiếu thu / chi (vd phí ngân hàng, khoản hạch toán riêng theo hóa đơn)" type="button">
+                              ⊘ Loại trừ
+                            </button>
+                          </>
+                        );
+                      })()}
+                    </td>
                   </tr>
                 );
               })}
-              {!pageRows.length && <tr><td className="empty-table" colSpan={13}>Không có giao dịch phù hợp với bộ lọc.</td></tr>}
+              {!pageRows.length && <tr><td className="empty-table" colSpan={14}>Không có giao dịch phù hợp với bộ lọc.</td></tr>}
             </tbody>
           </table>
         )}
@@ -360,11 +559,11 @@ export function TransactionTable({
 /** Có tên thì liệt kê từng tên; không tách được tên thì để nguyên nội dung chi tiết. */
 function NameCell({ names, description }: { names: string[]; description: string }) {
   if (!names.length) {
-    return <div className="truncate-2 text-slate-500" title={`Không tách được tên — nội dung chi tiết: ${description}`}>{description}</div>;
+    return <ExpandableText className="text-slate-500" text={description} lines={2} />;
   }
   return (
     <div title={names.join('\n')}>
-      {names.map((name) => <div key={name} className="truncate font-medium text-slate-700">{name}</div>)}
+      {names.map((name) => <ExpandableText key={name} textClassName="font-medium text-slate-700" text={name} />)}
     </div>
   );
 }

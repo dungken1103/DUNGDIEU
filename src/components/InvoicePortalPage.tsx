@@ -1,0 +1,279 @@
+import { Fragment, useCallback, useMemo, useRef, useState } from 'react';
+import { ArrowDownToLine, Eye, FileArchive, LayoutGrid, ReceiptText, UploadCloud, X } from 'lucide-react';
+import { api, errorMessage } from '../lib/api';
+import { formatMoney, matchesSearch } from '../lib/text';
+import { SearchInput } from './SearchInput';
+import { ExcelFilterCell, ExcelFilterStatus } from './ExcelFilter';
+import { useExcelFilter } from '../lib/excelFilter';
+import { InvoiceDetailModal, type InvoiceView } from './InvoiceDetailModal';
+import { ExpandableText } from './ExpandableText';
+
+type Kind = 'purchase' | 'sold';
+
+type PortalInvoice = InvoiceView;
+interface PortalJob {
+  id: string;
+  status: 'RUNNING' | 'DONE' | 'FAILED' | 'CANCELLED';
+  phase: string;
+  invoiceCount: number;
+  invoices: PortalInvoice[];
+  errors: string[];
+  error?: string;
+  xmlCount: number;
+}
+
+const STATUS_LABELS: Record<number, string> = {
+  1: 'Mới', 2: 'Thay thế', 3: 'Điều chỉnh', 4: 'Đã bị thay thế', 5: 'Đã bị điều chỉnh', 6: 'Đã bị hủy',
+};
+
+/** Tải file từ API bằng GET (bảng kê Excel, gói XML). */
+async function downloadGet(url: string, fileName: string) {
+  const response = await api.get(url, { responseType: 'blob' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(response.data);
+  link.download = fileName;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+/**
+ * Hóa đơn điện tử. Cổng hoadondientu.gdt.gov.vn chặn đăng nhập từ chương trình bên ngoài, nên:
+ * người dùng tự đăng nhập cổng trên trình duyệt → tiện ích "Sổ Sách – Tải hóa đơn" tải hàng loạt thành 1 file .zip
+ * → kéo file vào đây để ra bảng kê Excel (danh sách, chi tiết hàng hóa, thống kê) và gói XML.
+ */
+export function InvoicePortalPage({ onHome }: { onHome: () => void }) {
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [job, setJob] = useState<PortalJob | null>(null);
+  const [selected, setSelected] = useState<PortalInvoice | null>(null);
+  const [query, setQuery] = useState('');
+  const invoiceValues = useCallback((invoice: PortalInvoice): Record<string, unknown> => ({
+    kind: invoice.kind === 'purchase' ? 'Mua vào' : 'Bán ra',
+    series: invoice.khmshdon + invoice.khhdon,
+    number: invoice.shdon,
+    date: invoice.issueDate,
+    seller: invoice.sellerName,
+    buyer: invoice.buyerName,
+    before: invoice.amountBeforeTax,
+    vat: invoice.vatAmount,
+    total: invoice.totalAmount,
+    status: invoice.statusText || STATUS_LABELS[invoice.status || 1],
+    lines: invoice.detailError || invoice.lines.length,
+    dates: invoice.dateWarnings,
+  }), []);
+  const excel = useExcelFilter(invoiceValues);
+  // Gợi ý cụm chữ cho ô tìm: tên người bán / mua và tên hàng hóa.
+  const searchSuggestions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const invoice of job?.invoices || []) {
+      for (const text of [invoice.sellerName, invoice.buyerName, ...invoice.lines.map((line) => line.name)]) {
+        if (text) counts.set(text, (counts.get(text) || 0) + 1);
+      }
+    }
+    return [...counts.entries()].map(([value, count]) => ({ value, count }));
+  }, [job?.invoices]);
+  // Tìm theo số / ký hiệu / ngày / MST / tên người bán-mua / tên, mã hàng hóa / số tiền (chỉ lọc bảng, Excel vẫn đủ).
+  const searchedInvoices = useMemo(
+    () => (job?.invoices || []).filter((invoice) => matchesSearch(query, invoice.khmshdon + invoice.khhdon, invoice.shdon, invoice.issueDate, invoice.sellerTaxCode, invoice.sellerName,
+      invoice.buyerTaxCode, invoice.buyerName, invoice.totalAmount, invoice.statusText, invoice.lines.map((line) => `${line.code || ''} ${line.name}`))),
+    [job?.invoices, query],
+  );
+  const shownInvoices = useMemo(() => excel.apply(searchedInvoices), [excel, searchedInvoices]);
+  // File đã đưa vào từng ô: ô trái = hóa đơn mua vào, ô phải = hóa đơn bán ra.
+  const [files, setFiles] = useState<Record<Kind, File[]>>({ purchase: [], sold: [] });
+
+  /** Đọc lại toàn bộ file của cả 2 ô → 1 kết quả (2 sheet Mua vào / Bán ra). */
+  const upload = async (next: Record<Kind, File[]>) => {
+    setFiles(next);
+    if (!next.purchase.length && !next.sold.length) {
+      setJob(null);
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const form = new FormData();
+      next.purchase.forEach((file) => form.append('purchase', file));
+      next.sold.forEach((file) => form.append('sold', file));
+      setJob((await api.post<PortalJob>('/tax-portal/import', form)).data);
+    } catch (requestError) {
+      setError(await errorMessage(requestError, 'Không đọc được file hóa đơn.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const addFiles = (kind: Kind, list: File[]) => {
+    const accepted = list.filter((file) => /\.(zip|xml|xlsx|xls)$/i.test(file.name));
+    if (!accepted.length) {
+      setError('Chỉ nhận file .zip / .xml hóa đơn và file danh sách hóa đơn .xlsx của cổng.');
+      return;
+    }
+    const same = (a: File, b: File) => a.name === b.name && a.size === b.size;
+    void upload({ ...files, [kind]: [...files[kind], ...accepted.filter((file) => !files[kind].some((old) => same(old, file)))] });
+  };
+  const removeFile = (kind: Kind, index: number) => void upload({ ...files, [kind]: files[kind].filter((_file, i) => i !== index) });
+
+  const summary = useMemo(() => {
+    const invoices = job?.invoices || [];
+    const by = (kind: Kind) => invoices.filter((invoice) => invoice.kind === kind);
+    const sum = (list: PortalInvoice[]) => list.reduce((total, invoice) => total + (invoice.totalAmount || 0), 0);
+    return {
+      purchase: { count: by('purchase').length, total: sum(by('purchase')) },
+      sold: { count: by('sold').length, total: sum(by('sold')) },
+      special: invoices.filter((invoice) => (invoice.status || 1) !== 1).length,
+      dateIssues: invoices.filter((invoice) => invoice.dateWarnings.length).length,
+      lines: invoices.reduce((total, invoice) => total + invoice.lines.length, 0),
+    };
+  }, [job?.invoices]);
+
+  return (
+    <main className="min-h-screen pb-12">
+      <header className="app-header">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-2.5 sm:px-6 lg:px-8">
+          <div className="flex items-center gap-3">
+            <div className="brand-mark"><ReceiptText size={20} /></div>
+            <div className="font-bold tracking-tight text-slate-900">Sổ Sách <span className="font-normal text-slate-400">· Hóa đơn điện tử</span></div>
+          </div>
+          <button className="button button-ghost" onClick={onHome} type="button"><LayoutGrid size={15} /> Trang chủ</button>
+        </div>
+      </header>
+
+      <div className="mx-auto max-w-7xl space-y-5 px-4 pt-6 sm:px-6 lg:px-8">
+        {/* ---- Cách lấy hóa đơn ---- */}
+        <section className="card">
+          <p className="eyebrow">CÁCH LẤY HÓA ĐƠN</p>
+          <h2>Tải hàng loạt từ hoadondientu.gdt.gov.vn bằng tiện ích trình duyệt</h2>
+          <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-sm text-slate-700">
+            <li><b>Cài tiện ích một lần</b> (Chrome / Edge / Cốc Cốc): mở trang <code>chrome://extensions</code> (Edge: <code>edge://extensions</code>) → bật <b>Chế độ nhà phát triển</b> → <b>Tải tiện ích đã giải nén</b> → chọn thư mục <code>extension</code> của Sổ Sách.</li>
+            <li>Vào <a className="font-semibold text-teal-700 underline" href="https://hoadondientu.gdt.gov.vn" target="_blank" rel="noreferrer">hoadondientu.gdt.gov.vn</a> và <b>đăng nhập như bình thường</b>.</li>
+            <li>Tra cứu trên cổng như bình thường: chọn ngày, gõ captcha, <b>Tìm kiếm</b>.</li>
+            <li>Bấm nút <b>“⬇ Sổ Sách: Tải hóa đơn”</b> ở góc dưới bên phải trang cổng → <b>Tải XML tất cả hóa đơn trong bảng</b>. Tiện ích tự bấm từng hóa đơn, xong lưu 1 file <code>SoSach_HoaDon_….zip</code>.</li>
+            <li>(Nên có) Trên cổng bấm nút xuất Excel để lấy file <b>DANH SÁCH HÓA ĐƠN.xlsx</b> — có trạng thái, kết quả kiểm tra của cổng.</li>
+            <li>Kéo file của hóa đơn <b>mua vào</b> vào ô <b>bên trái</b>, của hóa đơn <b>bán ra</b> vào ô <b>bên phải</b> → tải <b>Bảng kê Excel</b> (đúng mẫu danh sách của cổng + đủ các cột trên hóa đơn).</li>
+          </ol>
+        </section>
+
+        {/* ---- Đưa file vào ---- */}
+        <section>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <DropBox kind="purchase" files={files.purchase} busy={busy} onAdd={(list) => addFiles('purchase', list)} onRemove={(index) => removeFile('purchase', index)} />
+            <DropBox kind="sold" files={files.sold} busy={busy} onAdd={(list) => addFiles('sold', list)} onRemove={(index) => removeFile('sold', index)} />
+          </div>
+          {busy && <div className="mt-3 flex items-center justify-center gap-2 text-sm text-slate-600"><span className="spinner spinner-dark" /> Đang đọc hóa đơn…</div>}
+          {error && <div className="error-banner mt-3" role="alert">{error}</div>}
+        </section>
+
+        {/* ---- Kết quả ---- */}
+        {job && job.invoices.length > 0 && (
+          <section className="card overflow-hidden p-0">
+            <div className="flex flex-wrap items-start justify-between gap-3 p-5 sm:p-6">
+              <div>
+                <p className="eyebrow">KẾT QUẢ</p>
+                <h2>{job.invoices.length.toLocaleString('vi-VN')} hóa đơn</h2>
+                {job.phase && <p className="mt-1 text-sm font-medium text-slate-700">{job.phase}</p>}
+                <p className="muted mt-1 text-sm">
+                  Mua vào {summary.purchase.count} ({formatMoney(summary.purchase.total)} ₫) · Bán ra {summary.sold.count} ({formatMoney(summary.sold.total)} ₫) ·{' '}
+                  {summary.lines.toLocaleString('vi-VN')} dòng hàng hóa · {summary.special} hóa đơn điều chỉnh / thay thế / hủy · {summary.dateIssues} hóa đơn lệch ngày ký / cấp mã
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button className="button button-primary" onClick={() => void downloadGet(`/tax-portal/sync/${job.id}/excel`, 'Bang_ke_hoa_don.xlsx').catch(async (e) => setError(await errorMessage(e, 'Không tải được bảng kê.')))} type="button">
+                  <ArrowDownToLine size={15} /> Bảng kê Excel
+                </button>
+                {job.xmlCount > 0 && (
+                  <button className="button button-secondary" onClick={() => void downloadGet(`/tax-portal/sync/${job.id}/xml`, 'Hoa_don_XML.zip').catch(async (e) => setError(await errorMessage(e, 'Không tải được XML.')))} type="button">
+                    <ArrowDownToLine size={15} /> {job.xmlCount} file XML (.zip)
+                  </button>
+                )}
+              </div>
+            </div>
+            {job.errors.length > 0 && <div className="warning-banner mx-5 mb-4">{job.errors.length} hóa đơn không lấy được chi tiết / XML: {job.errors.slice(0, 3).join(' · ')}{job.errors.length > 3 ? '…' : ''}</div>}
+            <div className="px-5 pb-3">
+              <SearchInput className="w-full sm:w-[28rem]" value={query} onChange={setQuery} placeholder="Tìm số HĐ, ký hiệu, MST, người bán / mua, tên hàng hóa, số tiền…" suggestFrom={searchSuggestions} count={shownInvoices.length} total={job.invoices.length} />
+              <ExcelFilterStatus state={excel} shown={shownInvoices.length} total={searchedInvoices.length} />
+            </div>
+            <div className="table-scroll">
+              <table className="transaction-table">
+                <thead>
+                  <tr><th>Loại</th><th>Ký hiệu</th><th>Số</th><th>Ngày lập</th><th>Người bán</th><th>Người mua</th><th className="text-right">Chưa thuế</th><th className="text-right">Thuế</th><th className="text-right">Tổng</th><th>Trạng thái</th><th>Dòng hàng</th><th>Kiểm tra ngày</th></tr>
+                  <tr>
+                    {['kind', 'series', 'number', 'date', 'seller', 'buyer', 'before', 'vat', 'total', 'status', 'lines', 'dates'].map((name) => (
+                      <ExcelFilterCell key={name} name={name} rows={searchedInvoices} state={excel} />
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {shownInvoices.slice(0, 1000).map((invoice) => {
+                    const key = `${invoice.kind}-${invoice.sellerTaxCode}-${invoice.khmshdon}${invoice.khhdon}-${invoice.shdon}`;
+
+                    return (
+                    <Fragment key={key}>
+                    <tr className="cursor-pointer hover:bg-teal-50/60" onClick={() => setSelected(invoice)} title="Bấm để xem hóa đơn">
+                      <td className="whitespace-nowrap"><Eye size={13} className="mr-1 inline text-teal-700" />{invoice.kind === 'purchase' ? 'Mua vào' : 'Bán ra'}</td>
+                      <td>{invoice.khmshdon}{invoice.khhdon}</td>
+                      <td>{invoice.shdon}</td>
+                      <td className="whitespace-nowrap">{invoice.issueDate}</td>
+                      <td className="max-w-64"><ExpandableText text={invoice.sellerName} lines={2} /><div className="muted text-[11px]">{invoice.sellerTaxCode}</div></td>
+                      <td className="max-w-64"><ExpandableText text={invoice.buyerName} lines={2} /><div className="muted text-[11px]">{invoice.buyerTaxCode}</div></td>
+                      <td className="text-right">{formatMoney(invoice.amountBeforeTax)}</td>
+                      <td className="text-right">{formatMoney(invoice.vatAmount)}</td>
+                      <td className="text-right font-semibold">{formatMoney(invoice.totalAmount)}</td>
+                      <td><span className={`badge ${(invoice.status || 1) === 1 ? 'badge-ok' : invoice.status === 6 ? 'badge-error' : 'badge-warn'}`}>{STATUS_LABELS[invoice.status || 1] || invoice.status}</span></td>
+                      <td>{invoice.detailError ? <span className="text-amber-700" title={invoice.detailError}>{invoice.detailError}</span> : invoice.lines.length}</td>
+                      <td className="text-[11px] text-amber-700">{invoice.dateWarnings.join('; ')}</td>
+                    </tr>
+                    </Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {shownInvoices.length > 1000 && <div className="table-footer">Hiện 1.000 hóa đơn đầu — gõ tìm để thu hẹp, hoặc tải Bảng kê Excel để xem đủ.</div>}
+            {query.trim() && !shownInvoices.length && <div className="table-footer">Không có hóa đơn nào khớp "{query}".</div>}
+          </section>
+        )}
+        {job && !job.invoices.length && <div className="notice-banner">File không có hóa đơn nào.</div>}
+      </div>
+      {selected && <InvoiceDetailModal invoice={selected} onClose={() => setSelected(null)} />}
+    </main>
+  );
+}
+
+const BOX_TEXT: Record<Kind, { title: string; hint: string; tone: string }> = {
+  purchase: { title: 'Hóa đơn MUA VÀO', hint: 'File tải ở mục "Tra cứu hóa đơn điện tử mua vào"', tone: 'drop-box-purchase' },
+  sold: { title: 'Hóa đơn BÁN RA', hint: 'File tải ở mục "Tra cứu hóa đơn điện tử bán ra"', tone: 'drop-box-sold' },
+};
+
+/** Một ô kéo thả: mọi file đưa vào ô này đều được tính là đúng loại của ô (không tự đoán theo MST). */
+function DropBox({ kind, files, busy, onAdd, onRemove }: { kind: Kind; files: File[]; busy: boolean; onAdd: (files: File[]) => void; onRemove: (index: number) => void }) {
+  const [dragging, setDragging] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const text = BOX_TEXT[kind];
+  return (
+    <div
+      className={`card drop-box ${text.tone} ${dragging ? 'drop-box-active' : ''}`}
+      onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(event) => { event.preventDefault(); setDragging(false); if (!busy) onAdd(Array.from(event.dataTransfer.files)); }}
+    >
+      <div className="flex flex-col items-center gap-1.5 py-3 text-center">
+        <UploadCloud size={30} />
+        <div className="text-base font-bold">{text.title}</div>
+        <div className="muted text-xs">{text.hint}</div>
+        <div className="text-sm text-slate-700">Kéo thả file <b>.zip / .xml</b> của tiện ích và file <b>DANH SÁCH HÓA ĐƠN .xlsx</b> vào đây</div>
+        <button className="button button-secondary mt-1" disabled={busy} onClick={() => inputRef.current?.click()} type="button"><FileArchive size={15} /> Chọn file</button>
+        <input ref={inputRef} type="file" accept=".zip,.xml,.xlsx,.xls" multiple hidden onChange={(event) => { onAdd(Array.from(event.target.files || [])); event.target.value = ''; }} />
+      </div>
+      {files.length > 0 && (
+        <ul className="mt-2 space-y-1 border-t border-slate-200 pt-2 text-sm">
+          {files.map((file, index) => (
+            <li key={`${file.name}-${index}`} className="flex items-center justify-between gap-2">
+              <span className="truncate" title={file.name}>{/\.xlsx?$/i.test(file.name) ? '📋' : '🗂️'} {file.name}</span>
+              <button className="icon-button" disabled={busy} onClick={() => onRemove(index)} title="Bỏ file này" type="button"><X size={14} /></button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}

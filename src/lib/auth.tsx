@@ -15,6 +15,10 @@ export interface User {
   hasGoogle: boolean;
   createdAt: string;
   lastLoginAt: string | null;
+  /** Chỉ có trong danh sách quản lý người dùng (admin). */
+  activeSessions?: number;
+  /** Tài khoản admin khai báo trong backend/.env — không sửa / xóa trên web. */
+  isEnvAdmin?: boolean;
 }
 
 interface AuthState {
