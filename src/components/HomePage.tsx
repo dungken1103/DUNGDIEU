@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { ArrowRight, FileSpreadsheet, Landmark, ReceiptText, RefreshCw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ArrowRight, FileSpreadsheet, IdCard, Landmark, ReceiptText, RefreshCw } from 'lucide-react';
+import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { AccountPanel } from './AccountPanel';
 import { AuditPanel } from './AuditPanel';
@@ -7,7 +8,7 @@ import { UserMenu } from './UserMenu';
 import { UsersPanel } from './UsersPanel';
 import { CompanyAccessPanel } from './CompanyAccessPanel';
 
-export type ModuleId = 'statement' | 'invoices' | 'invoiceSync';
+export type ModuleId = 'statement' | 'invoices' | 'invoiceSync' | 'labor';
 
 interface Tile {
   id: ModuleId;
@@ -56,17 +57,59 @@ const TILES: Tile[] = [
     ready: true,
     beta: true,
   },
+  {
+    id: 'labor',
+    title: 'Thông tin người lao động từ ảnh CCCD',
+    description: 'Đưa ảnh CCCD / căn cước / CMND (mặt trước, mặt sau) — AI đọc và xuất file "Thông tin người lao động".',
+    features: [
+      'Nhận ảnh, file Word (.docx) hoặc .zip chứa ảnh',
+      'Tự ghép mặt trước – mặt sau theo số CCCD',
+      'Họ tên, CCCD, địa chỉ, ngày sinh, nơi cấp, ngày cấp',
+      'Sửa trên bảng rồi tải Excel theo mẫu',
+    ],
+    icon: <IdCard size={26} />,
+    ready: true,
+    beta: true,
+  },
 ];
 
 /** Trang chủ: các ô chức năng của công cụ. */
 export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
   const { user, isAdmin, isStaff, logout } = useAuth();
   const [panel, setPanel] = useState<'account' | 'users' | 'audit' | 'access' | null>(null);
+  /** null = chưa tải xong: chưa hiện card nào để card đang ẩn không nháy lên. */
+  const [visible, setVisible] = useState<Partial<Record<ModuleId, boolean>> | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    api.get<Record<ModuleId, boolean>>('/features')
+      .then(({ data }) => setVisible(data))
+      .catch(async (requestError) => {
+        // Không tải được cài đặt → vẫn hiện các card thường, chỉ ẩn bản thử nghiệm.
+        setVisible(Object.fromEntries(TILES.map((tile) => [tile.id, !tile.beta])));
+        setError(await errorMessage(requestError, 'Không tải được cài đặt ẩn / hiện card.'));
+      });
+  }, []);
+
+  const toggle = async (id: ModuleId, next: boolean) => {
+    setSaving(true);
+    setError('');
+    try {
+      setVisible((await api.put<Record<ModuleId, boolean>>(`/features/${id}`, { visible: next })).data);
+    } catch (requestError) {
+      setError(await errorMessage(requestError, 'Không lưu được cài đặt ẩn / hiện card.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const tiles = visible ? TILES.filter((tile) => isAdmin || visible[tile.id]) : [];
 
   return (
     <main className="min-h-screen pb-12">
       <header className="app-header">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-2.5 sm:px-6 lg:px-8">
+        <div className="page-wide flex items-center justify-between gap-4 py-2.5">
           <div className="flex items-center gap-3">
             <div className="brand-mark"><Landmark size={20} /></div>
             <div className="font-bold tracking-tight text-slate-900">Sổ Sách <span className="font-normal text-slate-400">· Công cụ kế toán</span></div>
@@ -89,16 +132,20 @@ export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">Xin chào{user?.name ? `, ${user.name}` : ''} 👋</h1>
         <p className="muted mt-1">Chọn chức năng để bắt đầu.</p>
 
+        {error && <div className="error-banner mt-4">{error}</div>}
+        {visible && tiles.length === 0 && <p className="muted mt-6">Hiện chưa có chức năng nào được hiển thị. Vui lòng liên hệ quản trị viên.</p>}
+
         <div className="mt-6 grid grid-cols-1 gap-5 md:grid-cols-2">
-          {TILES.map((tile) => (
+          {/* Admin luôn thấy mọi card kèm nút gạt; người khác chỉ thấy card đang hiện. */}
+          {tiles.map((tile) => (
+            <div key={tile.id} className="relative flex">
             <button
-              key={tile.id}
-              className={`home-tile ${tile.ready ? '' : 'home-tile-soon'}`}
+              className={`home-tile w-full ${tile.ready ? '' : 'home-tile-soon'} ${visible?.[tile.id] ? '' : 'home-tile-hidden'}`}
               onClick={() => tile.ready && onOpen(tile.id)}
               disabled={!tile.ready}
               type="button"
             >
-              <div className="flex items-start justify-between gap-3">
+              <div className={`flex items-start justify-between gap-3 ${isAdmin ? 'pr-36' : ''}`}>
                 <div className="home-tile-icon">{tile.icon}</div>
                 {tile.beta ? <span className="badge badge-warn">Thử nghiệm</span> : tile.ready ? <span className="badge badge-ok">Đang dùng</span> : <span className="badge badge-neutral">Đang phát triển</span>}
               </div>
@@ -111,6 +158,21 @@ export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
                 <span className="mt-4 inline-flex items-center gap-1 text-sm font-semibold text-teal-700">Mở <ArrowRight size={15} /></span>
               )}
             </button>
+            {/* Nằm ngoài nút mở card nên gạt không làm mở chức năng. */}
+            {isAdmin && (
+              <label className="tile-switch" title="Bật: mọi người thấy card này. Tắt: chỉ admin thấy; ai có địa chỉ vẫn dùng được.">
+                <span>{visible?.[tile.id] ? 'Đang hiện' : 'Đang ẩn'}</span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-label={`Hiện card "${tile.title}" cho mọi người`}
+                  checked={!!visible?.[tile.id]}
+                  disabled={saving}
+                  onChange={(event) => void toggle(tile.id, event.target.checked)}
+                />
+              </label>
+            )}
+            </div>
           ))}
         </div>
       </div>

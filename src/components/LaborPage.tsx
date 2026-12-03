@@ -1,0 +1,446 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Combine, Download, Eye, FolderOpen, IdCard, LayoutGrid, RotateCcw, Trash2, Upload, X } from 'lucide-react';
+import { api, downloadFile, errorMessage } from '../lib/api';
+import { type CardSide, type LaborField, type LaborImage, type LaborPerson, expandFiles, isIncomplete, mergePeople, mergeSides, nameWarning, withNameWarning } from '../lib/labor';
+
+/** Số ảnh mỗi lần gọi AI (khớp giới hạn của máy chủ là 10). */
+const BATCH = 8;
+/** Số lô gửi cùng lúc. */
+const PARALLEL = 2;
+
+/** width: độ rộng mặc định (px) — đủ thấy hết 12 số CCCD và ngày dd/mm/yyyy; người dùng kéo mép tiêu đề cột để đổi. */
+const COLUMNS: { field: LaborField; label: string; width: number }[] = [
+  { field: 'fullName', label: 'Họ tên', width: 220 },
+  { field: 'idNumber', label: 'CCCD', width: 150 },
+  { field: 'address', label: 'Địa chỉ', width: 340 },
+  { field: 'dateOfBirth', label: 'Ngày sinh', width: 125 },
+  { field: 'issuer', label: 'Nơi cấp', width: 300 },
+  { field: 'issueDate', label: 'Ngày cấp', width: 125 },
+];
+const MIN_WIDTH = 70;
+const WIDTHS_KEY = 'labor-column-widths';
+const TAX_CODE_KEY = 'labor-with-tax-code';
+/** MST cá nhân = số định danh (CCCD) — chỉ giữ chữ số. */
+const taxCodeOf = (person: LaborPerson) => person.idNumber.replace(/\D/g, '');
+
+/** Độ rộng cột đã kéo, nhớ trên trình duyệt này (không có / lỗi đọc → mặc định). */
+function savedWidths(): Record<LaborField, number> {
+  const defaults = Object.fromEntries(COLUMNS.map((column) => [column.field, column.width])) as Record<LaborField, number>;
+  try {
+    const saved = JSON.parse(localStorage.getItem(WIDTHS_KEY) || '{}') as Partial<Record<LaborField, number>>;
+    for (const column of COLUMNS) {
+      const value = saved[column.field];
+      if (typeof value === 'number' && value >= MIN_WIDTH && value <= 1200) defaults[column.field] = value;
+    }
+  } catch { /* trình duyệt chặn lưu trữ: dùng mặc định */ }
+  return defaults;
+}
+
+interface Batch { images: LaborImage[]; error?: string }
+
+/** Thử nghiệm: ảnh CCCD / căn cước / CMND → file "THÔNG TIN NGƯỜI LAO ĐỘNG". */
+export function LaborPage({ onHome }: { onHome: () => void }) {
+  const [images, setImages] = useState<LaborImage[]>([]);
+  const [skipped, setSkipped] = useState<string[]>([]);
+  const [sides, setSides] = useState<Map<string, CardSide>>(new Map());
+  const [people, setPeople] = useState<LaborPerson[]>([]);
+  const [unread, setUnread] = useState<string[]>([]);
+  const [failed, setFailed] = useState<Batch[]>([]);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [error, setError] = useState('');
+  const [dragging, setDragging] = useState(false);
+  const [preview, setPreview] = useState<LaborPerson | null>(null);
+  /** Dòng đang tích để gộp (id người). */
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  /** Tab bảng: tất cả, hoặc chỉ các dòng chưa đủ thông tin (thiếu mặt / ô trống / cảnh báo) để xem và gộp. */
+  const [view, setView] = useState<'all' | 'incomplete'>('all');
+  const [widths, setWidths] = useState<Record<LaborField, number>>(savedWidths);
+  /** Tùy chọn: thêm cột MST (= số CCCD, theo Thông tư 86/2024 từ 01/07/2025) vào bảng và file Excel. Nhớ trên trình duyệt này. */
+  const [withTaxCode, setWithTaxCode] = useState(() => {
+    try { return localStorage.getItem(TAX_CODE_KEY) === '1'; } catch { return false; }
+  });
+  const toggleTaxCode = (on: boolean) => {
+    setWithTaxCode(on);
+    try { localStorage.setItem(TAX_CODE_KEY, on ? '1' : '0'); } catch { /* bỏ qua */ }
+  };
+
+  /** Kéo mép phải tiêu đề cột để đổi độ rộng; nhả chuột thì nhớ lại. Nhấp đúp mép: về mặc định. */
+  const startResize = (field: LaborField, event: React.PointerEvent<HTMLSpanElement>) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = widths[field];
+    let latest = widths;
+    const move = (moveEvent: PointerEvent) => {
+      latest = { ...latest, [field]: Math.max(MIN_WIDTH, Math.round(startWidth + moveEvent.clientX - startX)) };
+      setWidths(latest);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      document.body.style.cursor = '';
+      try { localStorage.setItem(WIDTHS_KEY, JSON.stringify(latest)); } catch { /* không lưu được thì thôi */ }
+    };
+    document.body.style.cursor = 'col-resize';
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  const resetWidth = (field: LaborField) => {
+    const next = { ...widths, [field]: COLUMNS.find((column) => column.field === field)!.width };
+    setWidths(next);
+    try { localStorage.setItem(WIDTHS_KEY, JSON.stringify(next)); } catch { /* bỏ qua */ }
+  };
+  const fileInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
+  const imageById = useMemo(() => new Map(images.map((image) => [image.id, image])), [images]);
+  const reading = !!progress && progress.done < progress.total;
+
+  // Giải phóng ảnh xem trước khi rời trang.
+  const imagesRef = useRef(images);
+  imagesRef.current = images;
+  useEffect(() => () => imagesRef.current.forEach((image) => URL.revokeObjectURL(image.url)), []);
+
+  // Ctrl+V: dán ảnh vừa copy (vd chuột phải ảnh trong Zalo → Copy) thẳng vào trang, không phải lưu ra máy.
+  const addFilesRef = useRef<(list: File[]) => void>(() => undefined);
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea')) return;
+      // Ảnh copy trong Zalo, hoặc nhiều tệp copy trong thư mục (Ctrl+A, Ctrl+C) — tệp không phải ảnh / docx / zip được báo bỏ qua.
+      const pasted = [...(event.clipboardData?.files || [])];
+      if (!pasted.length) return;
+      event.preventDefault();
+      const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
+      // Ảnh copy từ ứng dụng thường mang tên chung "image.png": đặt tên theo giờ dán để không trùng; tệp copy từ thư mục giữ tên gốc.
+      addFilesRef.current(pasted.map((file, index) => (/^image\.\w+$/i.test(file.name) || !file.name
+        ? new File([file], `dan-${stamp}-${index + 1}.${file.type.split('/')[1] || 'png'}`, { type: file.type })
+        : file)));
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, []);
+
+  const reset = () => {
+    images.forEach((image) => URL.revokeObjectURL(image.url));
+    setImages([]); setSkipped([]); setSides(new Map()); setPeople([]); setUnread([]); setFailed([]); setProgress(null); setError('');
+  };
+
+  const addFiles = async (list: FileList | File[] | null) => {
+    if (!list?.length) return;
+    setPreparing(true);
+    setError('');
+    try {
+      const { images: added, skipped: notUsed } = await expandFiles([...list]);
+      setImages((current) => [...current, ...added]);
+      setSkipped((current) => [...current, ...notUsed]);
+      if (!added.length) setError('Không tìm thấy ảnh nào. Chọn ảnh JPG / PNG, file Word (.docx) hoặc .zip chứa ảnh CCCD.');
+    } finally {
+      setPreparing(false);
+    }
+  };
+
+  addFilesRef.current = (list) => void addFiles(list);
+
+  /** Gửi từng lô ảnh cho AI; xong lô nào ghép lại bảng ngay. */
+  const read = async (batches: Batch[]) => {
+    const total = batches.reduce((sum, batch) => sum + batch.images.length, 0);
+    setProgress({ done: 0, total });
+    setFailed([]);
+    setError('');
+    const results = new Map(sides);
+    const errors: Batch[] = [];
+    let done = 0;
+    const queue = [...batches];
+    const worker = async () => {
+      for (let batch = queue.shift(); batch; batch = queue.shift()) {
+        const form = new FormData();
+        batch.images.forEach((image) => form.append('files', image.blob, image.name.replace(/[›/\\]/g, '_')));
+        try {
+          const { data } = await api.post<CardSide[]>('/labor/read', form);
+          data.forEach((side) => { const image = batch!.images[side.index]; if (image) results.set(image.id, side); });
+          setSides(new Map(results));
+          const merged = mergeSides(images, results);
+          setPeople(merged.people);
+          setUnread(merged.unread);
+        } catch (requestError) {
+          errors.push({ images: batch.images, error: await errorMessage(requestError, 'Không đọc được lô ảnh này.') });
+        }
+        done += batch.images.length;
+        setProgress({ done, total });
+      }
+    };
+    await Promise.all(Array.from({ length: PARALLEL }, worker));
+    setFailed(errors);
+    if (errors.length) setError(`${errors.length} lô ảnh đọc lỗi: ${errors[0].error}`);
+  };
+
+  const start = () => {
+    const pending = images.filter((image) => !sides.has(image.id));
+    const batches: Batch[] = [];
+    for (let i = 0; i < pending.length; i += BATCH) batches.push({ images: pending.slice(i, i + BATCH) });
+    if (batches.length) void read(batches);
+  };
+
+  const edit = (id: string, field: LaborField, value: string) =>
+    setPeople((current) => {
+      const next = current.map((person) => person.id === id
+        ? {
+          ...person,
+          [field]: value,
+          // Sửa họ tên: kiểm tra lại chính tả; vẫn sai thì giữ ô vàng + cảnh báo.
+          uncertain: person.uncertain.filter((item) => item !== field || (field === 'fullName' && !!nameWarning(value))),
+          warnings: field === 'fullName' ? withNameWarning(person.warnings, value) : person.warnings,
+        }
+        : person);
+      // Gõ đủ số CCCD (12 số) / CMND (9 số) trùng với dòng khác → tự gộp hai dòng, giữ vị trí dòng trên.
+      const number = field === 'idNumber' ? value.replace(/\D/g, '') : '';
+      if (number.length !== 12 && number.length !== 9) return next;
+      const same = next.filter((person) => person.idNumber.replace(/\D/g, '') === number);
+      if (same.length < 2) return next;
+      const merged = mergePeople(same, sides);
+      return next.flatMap((person) => (person.id === same[0].id ? [merged] : same.includes(person) ? [] : [person]));
+    });
+
+  const toggleSelected = (id: string) => setSelected((current) => {
+    const next = new Set(current);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+
+  /** Gộp các dòng đã tích thành một, đặt vào vị trí dòng trên cùng. */
+  const mergeSelected = () => {
+    const rows = people.filter((person) => selected.has(person.id));
+    if (rows.length < 2) return;
+    const merged = mergePeople(rows, sides);
+    setPeople((current) => current.flatMap((person) => (person.id === rows[0].id ? [merged] : selected.has(person.id) ? [] : [person])));
+    setSelected(new Set());
+  };
+  const selectedCount = people.filter((person) => selected.has(person.id)).length;
+  const incompleteCount = people.filter(isIncomplete).length;
+  // STT giữ theo bảng đầy đủ (khớp file Excel) kể cả khi đang xem tab "Chưa đủ thông tin".
+  const rows = people.map((person, index) => ({ person, stt: index + 1 })).filter(({ person }) => view === 'all' || isIncomplete(person));
+
+  const exportExcel = async () => {
+    setExporting(true);
+    setError('');
+    try {
+      const rows = people.map(({ fullName, idNumber, address, dateOfBirth, issuer, issueDate }) => ({ fullName, idNumber, address, dateOfBirth, issuer, issueDate }));
+      await downloadFile('/labor/export', { rows, withTaxCode }, 'THONG_TIN_NGUOI_LAO_DONG.xlsx');
+    } catch (requestError) {
+      setError(await errorMessage(requestError, 'Không xuất được file.'));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const pendingCount = images.filter((image) => !sides.has(image.id)).length;
+  const uncertainCount = people.reduce((sum, person) => sum + person.uncertain.length, 0);
+
+  return (
+    <main className="min-h-screen pb-12">
+      <header className="app-header">
+        <div className="page-wide flex items-center justify-between gap-4 py-2.5">
+          <div className="flex items-center gap-3">
+            <div className="brand-mark"><IdCard size={20} /></div>
+            <div className="font-bold tracking-tight text-slate-900">Sổ Sách <span className="font-normal text-slate-400">· Thông tin người lao động (thử nghiệm)</span></div>
+          </div>
+          <button className="button button-ghost" onClick={onHome} type="button"><LayoutGrid size={15} /> Trang chủ</button>
+        </div>
+      </header>
+
+      <div className="page-wide space-y-5 pt-6">
+        <section className="card">
+          <p className="eyebrow">BƯỚC 1 · ẢNH CĂN CƯỚC</p>
+          <h2>Ảnh CCCD / căn cước / CMND (mặt trước và mặt sau)</h2>
+          <p className="muted mt-1 text-sm">
+            Đưa thẳng ảnh khách gửi (JPG / PNG), không cần gom vào file Word; thứ tự ảnh không quan trọng — tool tự ghép mặt trước – mặt sau theo số CCCD (mặt không in số, như mặt sau CCCD mã vạch / CMND, để dòng riêng cho bạn gộp).
+            Vẫn nhận file Word (.docx) / .zip chứa ảnh nếu có.
+            Ảnh chỉ gửi AI để đọc, <b>không lưu</b> trên máy chủ.
+          </p>
+          <div
+            className={`mt-4 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed p-6 text-center ${dragging ? 'border-teal-500 bg-teal-50' : 'border-slate-300'}`}
+            onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(event) => { event.preventDefault(); setDragging(false); void addFiles(event.dataTransfer.files); }}
+          >
+            <Upload size={26} className="text-slate-400" />
+            <div className="text-sm text-slate-600">Kéo thả ảnh khách gửi vào đây, <b>Ctrl+C → Ctrl+V</b> (copy ảnh trong Zalo, hoặc chọn nhiều ảnh trong thư mục rồi copy), hoặc</div>
+            <div className="flex flex-wrap justify-center gap-2">
+              <button className="button button-ghost" onClick={() => fileInput.current?.click()} disabled={preparing || reading} type="button"><Upload size={14} /> Chọn tệp</button>
+              <button className="button button-ghost" onClick={() => folderInput.current?.click()} disabled={preparing || reading} type="button"><FolderOpen size={14} /> Chọn thư mục</button>
+            </div>
+            <input ref={fileInput} type="file" multiple hidden accept=".jpg,.jpeg,.png,.webp,.docx,.zip" onChange={(event) => { void addFiles(event.target.files); event.target.value = ''; }} />
+            <input ref={folderInput} type="file" multiple hidden {...{ webkitdirectory: '' }} onChange={(event) => { void addFiles(event.target.files); event.target.value = ''; }} />
+          </div>
+
+          {(images.length > 0 || preparing) && (
+            <div className="mt-4 flex flex-wrap items-center gap-3 text-sm">
+              <span><b>{images.length}</b> ảnh{pendingCount && sides.size ? ` · ${pendingCount} ảnh chưa đọc` : ''}</span>
+              {preparing && <span className="flex items-center gap-1 text-slate-500"><span className="spinner spinner-dark" /> Đang lấy ảnh…</span>}
+              {skipped.length > 0 && <span className="text-amber-700" title={skipped.join('\n')}>Bỏ qua {skipped.length} tệp không phải ảnh</span>}
+              <div className="ml-auto flex gap-2">
+                <button className="button button-ghost" onClick={reset} disabled={reading} type="button"><Trash2 size={14} /> Xóa hết</button>
+                <button className="button button-primary" onClick={start} disabled={reading || preparing || !pendingCount} type="button">
+                  {reading ? <span className="spinner" /> : <IdCard size={15} />} Đọc {pendingCount} ảnh bằng AI
+                </button>
+              </div>
+            </div>
+          )}
+          {progress && (
+            <div className="mt-3">
+              <div className="progress-track"><div className="progress-bar" style={{ width: `${(progress.done / Math.max(progress.total, 1)) * 100}%` }} /></div>
+              <div className="muted mt-1 text-xs">Đã đọc {progress.done} / {progress.total} ảnh{reading ? ` (mỗi lần ${BATCH} ảnh)…` : '.'}</div>
+            </div>
+          )}
+          {error && (
+            <div className="error-banner mt-3 flex items-center justify-between gap-3" role="alert">
+              <span>{error}</span>
+              {failed.length > 0 && !reading && <button className="button button-ghost" onClick={() => void read(failed)} type="button"><RotateCcw size={14} /> Đọc lại lô lỗi</button>}
+            </div>
+          )}
+        </section>
+
+        {people.length > 0 && (
+          <section className="card">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <p className="eyebrow">BƯỚC 2 · KIỂM TRA</p>
+                <h2>{people.length} người lao động</h2>
+                <p className="muted mt-1 text-sm">
+                  Ô vàng: AI đọc không chắc hoặc còn trống — bấm <Eye size={12} className="inline" /> xem ảnh gốc rồi sửa trực tiếp.
+                  {uncertainCount > 0 && <b className="text-amber-700"> Còn {uncertainCount} ô cần xem.</b>}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Tool tách nhầm một người thành 2 dòng (mặt trước / mặt sau): tích các dòng đó rồi gộp. */}
+                {selectedCount > 0 && (
+                  <>
+                    <button className="button button-secondary" onClick={mergeSelected} disabled={selectedCount < 2 || reading} type="button"
+                      title={selectedCount < 2 ? 'Tích thêm ít nhất một dòng nữa để gộp' : 'Gộp thành một người: mỗi ô lấy giá trị có sẵn; các dòng ghi khác nhau thì giữ dòng trên và tô vàng'}>
+                      <Combine size={15} /> Gộp {selectedCount} dòng đã chọn
+                    </button>
+                    <button className="button button-ghost" onClick={() => setSelected(new Set())} type="button">Bỏ chọn</button>
+                  </>
+                )}
+                <label className="flex items-center gap-1.5 text-sm text-slate-700" title="Từ 01/07/2025 mã số thuế cá nhân là số định danh cá nhân (số CCCD 12 số) — Thông tư 86/2024/TT-BTC">
+                  <input type="checkbox" checked={withTaxCode} onChange={(event) => toggleTaxCode(event.target.checked)} />
+                  Thêm cột MST (= số CCCD)
+                </label>
+                <button className="button button-primary" onClick={() => void exportExcel()} disabled={exporting || reading} type="button">
+                  {exporting ? <span className="spinner" /> : <Download size={15} />} Tải Excel "Thông tin người lao động"
+                </button>
+              </div>
+            </div>
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <div className="tab-switch pill-tabs" role="tablist">
+                <button role="tab" aria-selected={view === 'all'} className={view === 'all' ? 'tab-active' : ''} onClick={() => setView('all')} type="button">Tất cả ({people.length})</button>
+                <button role="tab" aria-selected={view === 'incomplete'} className={view === 'incomplete' ? 'tab-active' : ''} onClick={() => setView('incomplete')} type="button">
+                  Chưa đủ thông tin ({incompleteCount})
+                </button>
+              </div>
+              <span className="muted text-xs">
+                Mặt thẻ không có số CCCD để đối chiếu (mặt sau CCCD mã vạch, CMND) được để thành dòng riêng — gõ số CCCD vào dòng đó (trùng số dòng kia là tự gộp), hoặc tích ô đầu các dòng của cùng một người rồi bấm <b>Gộp</b>. Kéo mép tiêu đề cột để đổi độ rộng.
+              </span>
+            </div>
+            <div className="table-scroll mt-3">
+              <table className="transaction-table resizable-table" style={{ width: 'max-content', minWidth: '100%' }}>
+                <colgroup>
+                  <col style={{ width: 36 }} /><col style={{ width: 52 }} />
+                  {COLUMNS.map((column) => [
+                    <col key={column.field} style={{ width: widths[column.field] }} />,
+                    withTaxCode && column.field === 'idNumber' && <col key="taxCode" style={{ width: 150 }} />,
+                  ])}
+                  <col style={{ width: 230 }} /><col style={{ width: 48 }} />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th title="Chọn dòng để gộp" /><th>STT</th>
+                    {COLUMNS.map((column) => [
+                      <th key={column.field} className="relative">
+                        {column.label}
+                        <span
+                          className="col-resizer"
+                          role="separator"
+                          aria-orientation="vertical"
+                          aria-label={`Kéo để đổi độ rộng cột ${column.label}`}
+                          title="Kéo để đổi độ rộng · nhấp đúp: về mặc định"
+                          onPointerDown={(event) => startResize(column.field, event)}
+                          onDoubleClick={() => resetWidth(column.field)}
+                        />
+                      </th>,
+                      withTaxCode && column.field === 'idNumber' && <th key="taxCode" title="MST cá nhân = số CCCD (tự theo cột CCCD)">MST</th>,
+                    ])}
+                    <th>Ảnh</th><th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.length === 0 && (
+                    <tr><td className="empty-table" colSpan={COLUMNS.length + (withTaxCode ? 5 : 4)}>Mọi dòng đã đủ thông tin.</td></tr>
+                  )}
+                  {rows.map(({ person, stt }) => (
+                    <tr key={person.id} className={person.warnings.length ? 'row-uncertain' : ''}>
+                      <td>
+                        <input type="checkbox" aria-label={`Chọn dòng ${stt} để gộp`} checked={selected.has(person.id)} onChange={() => toggleSelected(person.id)} />
+                      </td>
+                      <td className="text-slate-400">{stt}</td>
+                      {COLUMNS.map(({ field }) => [
+                        <td key={field}>
+                          <input
+                            className="text-input w-full"
+                            style={person.uncertain.includes(field) ? { background: '#fef9c3', borderColor: '#facc15' } : undefined}
+                            value={person[field]}
+                            placeholder="—"
+                            onChange={(event) => edit(person.id, field, event.target.value)}
+                          />
+                        </td>,
+                        withTaxCode && field === 'idNumber' && (
+                          <td key="taxCode" className="whitespace-nowrap font-mono text-sm text-slate-700" title="Sửa ở cột CCCD">{taxCodeOf(person) || '—'}</td>
+                        ),
+                      ])}
+                      <td className="whitespace-nowrap">
+                        <button className="source-button" onClick={() => setPreview(person)} type="button"><Eye size={14} /> {person.imageIds.length}</button>
+                        {person.warnings.map((warning) => <div key={warning} className="mt-1 flex items-center gap-1 text-[11px] text-amber-700"><AlertTriangle size={11} /> {warning}</div>)}
+                      </td>
+                      <td>
+                        <button className="icon-button" title="Bỏ người này khỏi file xuất" onClick={() => setPeople((current) => current.filter((item) => item.id !== person.id))} type="button"><Trash2 size={14} /></button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {unread.length > 0 && (
+              <p className="mt-3 text-xs text-amber-700" title={unread.join('\n')}>
+                {unread.length} ảnh không phải giấy tờ tùy thân hoặc không đọc được (rê chuột để xem tên).
+              </p>
+            )}
+            <p className="muted mt-2 text-xs">Cột theo file mẫu: STT, HỌ TÊN, CCCD, {withTaxCode ? 'MST, ' : ''}ĐỊA CHỈ, NGÀY SINH, NƠI CẤP, NGÀY CẤP. Sửa trên bảng trước khi tải; tải lại trang là mất bảng.</p>
+          </section>
+        )}
+      </div>
+
+      {preview && (
+        <div className="modal-backdrop" role="presentation" onClick={() => setPreview(null)}>
+          <div className="preview-modal" role="dialog" aria-modal="true" aria-label="Ảnh căn cước" onClick={(event) => event.stopPropagation()}>
+            <div className="preview-header">
+              <div className="min-w-0">
+                <div className="font-semibold text-slate-800">{preview.fullName || 'Ảnh căn cước'}</div>
+                <div className="truncate text-xs text-slate-500">{preview.idNumber}</div>
+              </div>
+              <button className="icon-button" onClick={() => setPreview(null)} aria-label="Đóng" type="button"><X size={20} /></button>
+            </div>
+            <div className="grid gap-3 overflow-auto p-3 md:grid-cols-2">
+              {preview.imageIds.map((id) => imageById.get(id)).filter((image): image is LaborImage => !!image).map((image) => (
+                <figure key={image.id} className="m-0">
+                  <img src={image.url} alt={image.name} className="max-h-[75vh] w-full rounded-lg object-contain" />
+                  <figcaption className="muted mt-1 truncate text-xs">{image.name}</figcaption>
+                </figure>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}

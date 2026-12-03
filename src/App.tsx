@@ -5,9 +5,10 @@ import { AuditPanel } from './components/AuditPanel';
 import { UsersPanel } from './components/UsersPanel';
 import { CompanyAccessPanel } from './components/CompanyAccessPanel';
 import { useAuth } from './lib/auth';
+import { AliasCard } from './components/AliasCard';
 import { AliasSuggestionsPanel } from './components/AliasSuggestionsPanel';
 import { CompanyPanel, type LedgerKind } from './components/CompanyPanel';
-import { ExportPanel, type ExportKind } from './components/ExportPanel';
+import { ExportPanel, hasTemplate, type ExportFormat, type ExportKind } from './components/ExportPanel';
 import { ImagePreviewModal } from './components/ImagePreviewModal';
 import { InvoicePanel } from './components/InvoicePanel';
 import { KeysPanel } from './components/KeysPanel';
@@ -142,6 +143,8 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   const [preview, setPreview] = useState<{ file: UploadFile; page: number }>();
   const [override, setOverride] = useState(false);
   const [exporting, setExporting] = useState<ExportKind | null>(null);
+  /** Phần mềm nhận file (ASP / AMIS / SME): chưa chọn thì chưa hiện nút xuất. */
+  const [exportFormat, setExportFormat] = useState<ExportFormat | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [forceAi, setForceAi] = useState(false);
@@ -505,7 +508,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
     if (!company) return;
     const next = company.aliases.map((alias) => ({ ...alias }));
     for (const { keyword, name } of additions) {
-      const existing = next.find((alias) => nameKey(alias.name) === nameKey(name));
+      const existing = next.find((alias) => !alias.direction && nameKey(alias.name) === nameKey(name));
       if (!existing) next.push({ id: '', keyword, name });
       else if (!existing.keyword.split('|').some((item) => item.trim().toLowerCase() === keyword)) existing.keyword = `${existing.keyword}|${keyword}`;
     }
@@ -568,6 +571,10 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   };
 
   const runExport = async (kind: ExportKind) => {
+    if (!exportFormat) return;
+    const format = exportFormat;
+    // Mẫu ASP giữ tên file cũ; AMIS / SME thêm đuôi tên phần mềm (giống tên máy chủ đặt).
+    const voucherFile = (name: string) => `${name}${format === 'ASP' ? '' : `_${format}`}.xlsx`;
     setExporting(kind);
     setError('');
     try {
@@ -576,9 +583,10 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
         const vouchersAllowed = !!company && !!build && (!blockingIssues.length || override);
         if (company && (vouchersAllowed || newObjectsForExport.length)) await persistNewObjects(company, pendingNewObjects);
         await downloadFile('/export/all', {
+          format,
           statement: statementReport(),
           receipts: vouchersAllowed ? build!.receipts : undefined,
-          payments: vouchersAllowed ? build!.payments : undefined,
+          payments: vouchersAllowed && hasTemplate(format, 'payments') ? build!.payments : undefined,
           cashReceipts: vouchersAllowed ? build!.cashReceipts : undefined,
           cashPayments: vouchersAllowed ? build!.cashPayments : undefined,
           newObjects: company ? newObjectsForExport : undefined,
@@ -591,13 +599,13 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
       } else if (company && build) {
         await persistNewObjects(company, pendingNewObjects);
         const outputs = {
-          receipts: [build.receipts, 'Phieu_thu_tien_gui.xlsx'],
-          payments: [build.payments, 'Phieu_chi_tien_gui.xlsx'],
-          'cash-receipts': [build.cashReceipts, 'Phieu_thu_tien_mat.xlsx'],
-          'cash-payments': [build.cashPayments, 'Phieu_chi_tien_mat.xlsx'],
+          receipts: [build.receipts, voucherFile('Phieu_thu_tien_gui')],
+          payments: [build.payments, voucherFile('Phieu_chi_tien_gui')],
+          'cash-receipts': [build.cashReceipts, voucherFile('Phieu_thu_tien_mat')],
+          'cash-payments': [build.cashPayments, voucherFile('Phieu_chi_tien_mat')],
         } as const;
         const [rows, fileName] = outputs[kind];
-        await downloadFile(`/export/${kind}`, { rows }, fileName);
+        await downloadFile(`/export/${kind}`, { rows, format }, fileName);
       }
     } catch (requestError) {
       setError(await errorMessage(requestError, 'Không thể xuất file Excel.'));
@@ -701,7 +709,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
       hint: transactions.length ? (build?.issues.length ? `${build.issues.length} lỗi` : company ? 'Đủ thông tin' : 'Chưa chọn công ty') : undefined,
       state: !transactions.length ? undefined : build?.issues.length || !company ? 'error' : 'done',
     },
-    { id: 'export', label: 'Xuất file MISA', disabled: !transactions.length, hint: transactions.length ? (blockingIssues.length ? `${blockingIssues.length} lỗi chặn` : 'Sẵn sàng') : undefined },
+    { id: 'export', label: 'Xuất file', disabled: !transactions.length, hint: transactions.length ? (blockingIssues.length ? `${blockingIssues.length} lỗi chặn` : 'Sẵn sàng') : undefined },
   ];
   const stepIndex = steps.findIndex((item) => item.id === step);
   const previousStep = steps[stepIndex - 1];
@@ -710,7 +718,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   return (
     <main className="min-h-screen pb-12">
       <header className="app-header">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-2.5 sm:px-6 lg:px-8">
+        <div className="page-wide flex items-center justify-between gap-4 py-2.5">
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <button className="brand-mark brand-home" onClick={onHome} disabled={!onHome} title="Về trang chủ" aria-label="Về trang chủ" type="button"><Landmark size={20} /></button>
             <div className="min-w-0">
@@ -761,7 +769,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
         <StepNav steps={steps} active={step} onSelect={goTo} />
       </header>
 
-      <div className="mx-auto max-w-7xl px-4 pt-6 sm:px-6 lg:px-8">
+      <div className="page-wide pt-6">
         {error && <div className="error-banner" ref={errorRef} role="alert">{error}</div>}
         {notice && <div className="notice-banner" role="status">{notice}</div>}
         {suggesting && (
@@ -899,6 +907,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
                   onAdd={(additions) => void addAliases(additions)}
                 />
               )}
+              {company && <AliasCard company={company} busy={companyBusy} onSave={(aliases) => void saveAliases(aliases)} />}
               {company && (
                 <RulesEditor inline rules={company.rules} saving={companyBusy} onSave={saveRules} transactions={transactions} seed={ruleSeed} />
               )}
@@ -938,6 +947,11 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
                     );
                     setTimeout(() => setResuggestMessage(''), 10000);
                     setTransactions((current) => (current === base ? next : suggestAccounting(current, company, ownNames)));
+                  }).catch((suggestError: unknown) => {
+                    // Trước đây lỗi ở đây làm nút kẹt mãi ở "đang gợi ý" → giờ mở lại nút và báo lỗi.
+                    console.error('[Gợi ý lại]', suggestError);
+                    setSuggesting(null);
+                    setResuggestMessage(`Gợi ý lại bị lỗi: ${suggestError instanceof Error ? suggestError.message : String(suggestError)}`);
                   });
                 }}
                 onPreferCode={(name, code) => void preferCode(name, code)}
@@ -967,6 +981,8 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
           {step === 'export' && transactions.length > 0 && (
             company ? (
               <ExportPanel
+                format={exportFormat}
+                onFormatChange={setExportFormat}
                 numbering={company.settings.numbering}
                 onNumberingChange={saveNumbering}
                 build={build}
@@ -981,9 +997,9 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
             ) : (
               <section className="card">
                 <p className="eyebrow">XUẤT FILE</p>
-                <h2>Xuất file import (mẫu MISA)</h2>
+                <h2>Xuất file import phần mềm kế toán</h2>
                 <div className="warning-banner mt-3">
-                  Để tải <b>Phiếu thu / Phiếu chi</b> theo mẫu MISA cần chọn hoặc tạo <b>công ty khách hàng</b> và nhập danh mục khách hàng /
+                  Để tải <b>Phiếu thu / Phiếu chi</b> (ASP, MISA AMIS, MISA SME) cần chọn hoặc tạo <b>công ty khách hàng</b> và nhập danh mục khách hàng /
                   nhà cung cấp (để điền mã đối tượng). Sao kê chi tiết thì tải được ngay.
                 </div>
                 <div className="mt-4 flex flex-wrap gap-2">

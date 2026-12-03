@@ -3,6 +3,7 @@ import { BookOpen, Building2, Plus, Replace, Upload } from 'lucide-react';
 import { matchesSearch } from '../lib/text';
 import { SearchInput } from './SearchInput';
 import { SearchSelect } from './SearchSelect';
+import { AliasEditor } from './AliasEditor';
 import type { AccountingRule, Company, CompanySettings, CompanySummary, NameAlias, ObjectKind } from '../types/transaction';
 
 export type LedgerKind = 'sales' | 'purchases';
@@ -59,7 +60,7 @@ export function CompanyPanel({
   const salesInput = useRef<HTMLInputElement>(null);
   const purchasesInput = useRef<HTMLInputElement>(null);
   const bankAccountInput = useRef<HTMLInputElement>(null);
-  const [aliasText, setAliasText] = useState<string | null>(null);
+  const [editingAliases, setEditingAliases] = useState(false);
   // Từ khóa loại trừ: lưu dạng "a|b|c", sửa dạng mỗi dòng một từ khóa.
   const excludeText = (company?.settings.excludeKeywords || '').split('|').filter(Boolean).join('\n');
   const [excludeDraft, setExcludeDraft] = useState(excludeText);
@@ -67,7 +68,7 @@ export function CompanyPanel({
   // Đổi công ty → bỏ mọi bản nháp đang sửa (bảng viết tắt, từ khóa loại trừ) của công ty trước,
   // tránh hiện / lưu nhầm dữ liệu công ty này sang công ty kia.
   useEffect(() => {
-    setAliasText(null);
+    setEditingAliases(false);
     setExcludeDraft(excludeText);
   }, [company?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -117,19 +118,6 @@ export function CompanyPanel({
       }}
     />
   );
-
-  // Bảng viết tắt sửa dạng văn bản, mỗi dòng: "từ khóa 1 | từ khóa 2 => Tên khách hàng / nhà cung cấp".
-  const aliasesToText = (aliases: NameAlias[]) => aliases.map((alias) => `${alias.keyword} => ${alias.name}`).join('\n');
-  const saveAliasText = () => {
-    if (aliasText === null || !company) return;
-    const aliases = aliasText
-      .split('\n')
-      .map((line) => line.split('=>'))
-      .filter((parts) => parts.length === 2 && parts[0].trim() && parts[1].trim())
-      .map(([keyword, name], index) => ({ id: company.aliases[index]?.id || '', keyword: keyword.trim(), name: name.trim() }));
-    onSaveAliases(aliases);
-    setAliasText(null);
-  };
 
   /** Một ô nhập file: tên danh mục, số dòng đã có, ghi chú, nút nhập. */
   const importCard = (label: string, count: string, hint: string, onPick: () => void, input: React.ReactNode, title?: string) => (
@@ -237,28 +225,17 @@ export function CompanyPanel({
                 <RuleSummary rules={company.rules} busy={busy} voucherLabels={voucherLabels} onOpenRules={onOpenRules} onSaveRules={onSaveRules} />
               </div>
 
-              <div className="option-group">
+              <div className={`option-group ${editingAliases ? 'lg:col-span-2' : ''}`}>
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="group-title">Bảng viết tắt ({company.aliases.length})</div>
                     <p className="muted text-xs">Chữ viết tắt trong diễn giải → tên khách hàng / NCC trong sổ, vd <code>nop vj</code> → Vietjet.</p>
                   </div>
-                  {aliasText === null && (
-                    <button className="button button-secondary flex-none" onClick={() => setAliasText(aliasesToText(company.aliases))} disabled={busy} type="button"><Replace size={14} /> Sửa</button>
+                  {!editingAliases && (
+                    <button className="button button-secondary flex-none" onClick={() => setEditingAliases(true)} disabled={busy} type="button"><Replace size={14} /> Sửa</button>
                   )}
                 </div>
-                {aliasText !== null && (
-                  <>
-                    <div className="mt-2 text-xs text-slate-600">
-                      Mỗi dòng: <code>từ khóa | từ khóa khác =&gt; Tên khách hàng / nhà cung cấp</code> (chép đúng tên trong sổ để ghép được hóa đơn).
-                    </div>
-                    <textarea className="text-input mt-2 h-40 w-full py-2 font-mono text-xs" value={aliasText} onChange={(event) => setAliasText(event.target.value)} />
-                    <div className="mt-2 flex gap-2">
-                      <button className="button button-primary" onClick={saveAliasText} disabled={busy} type="button">Lưu</button>
-                      <button className="button button-ghost" onClick={() => setAliasText(null)} type="button">Hủy</button>
-                    </div>
-                  </>
-                )}
+                {editingAliases && <AliasEditor key={company.id} company={company} busy={busy} onSave={onSaveAliases} onClose={() => setEditingAliases(false)} />}
               </div>
 
               <div className="option-group lg:col-span-2">

@@ -72,6 +72,10 @@ export interface Transaction {
   pageNumber: number;
   sourceFileIndex: number;
   uncertainFields: string[];
+  /** Số tài khoản ngân hàng của BÊN KIA (cột "Số tài khoản đối ứng" nếu sao kê có) — không phải TK kế toán. */
+  counterAccount?: string;
+  /** Tên tài khoản của BÊN KIA (cột "Tên tài khoản đối ứng") — ưu tiên dùng để tìm mã trong danh mục KH / NCC. */
+  counterName?: string;
   confirmed?: boolean;
   edited?: boolean;
   /** Phân loại GD chọn tay; trống thì dùng gợi ý theo từ khóa. */
@@ -197,6 +201,8 @@ export interface NameAlias {
   id: string;
   keyword: string;
   name: string;
+  /** Chỉ áp cho tiền vào / tiền ra; bỏ trống = cả hai. */
+  direction?: 'IN' | 'OUT';
 }
 
 export interface Company {

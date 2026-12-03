@@ -167,7 +167,8 @@ export function matchLedger(transaction: Transaction, company: Company, ownNames
     return { name: picked.name, via: 'NAME', alternatives: [], entries: picked.entries };
   }
 
-  const alias = company.aliases.find((item) =>
+  // Dòng viết tắt có chiều tiền chỉ dùng cho đúng chiều đó.
+  const alias = company.aliases.find((item) => (!item.direction || item.direction === (incoming ? 'IN' : 'OUT')) &&
     item.keyword.split('|').map(normalizeText).some((keyword) => keyword && new RegExp(`(^|[^A-Z0-9])${keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^A-Z0-9])`).test(description)),
   );
   if (alias) return { name: alias.name, via: 'ALIAS', alternatives: [], entries: invoicesFor(entriesOf(alias.name), amount, date) };
@@ -213,6 +214,8 @@ export interface DayAmountCandidate {
   name: string;
   /** Số ngày lệch giữa ngày nhận tiền và ngày hạch toán hóa đơn. */
   gap: number;
+  /** Ngày hóa đơn so với ngày nhận tiền: âm = hóa đơn TRƯỚC, dương = hóa đơn SAU (không có ở dữ liệu cũ). */
+  offset?: number;
 }
 
 /** Mã đại lý (DL001, DL068…) trong diễn giải chuyển khoản, viết hoa; không có thì undefined. */
@@ -291,9 +294,11 @@ export function assignDayAmount(transactions: Transaction[], company: Company, o
           const key = nameKey(names[0]);
           codesByCustomer.set(key, (codesByCustomer.get(key) || new Set<string>()).add(item.code));
         }
-        result.set(item.id, { candidates: [{ name: names[0], gap }], entry: options[0].entry });
+        result.set(item.id, { candidates: [{ name: names[0], gap, offset: Math.round((options[0].time - item.time) / DAY_MS) }], entry: options[0].entry });
       } else {
-        result.set(item.id, { candidates: names.map((name) => ({ name, gap })) });
+        result.set(item.id, {
+          candidates: names.map((name) => ({ name, gap, offset: Math.round((options.find((option) => option.entry.name === name)!.time - item.time) / DAY_MS) })),
+        });
       }
     }
     pending = stillPending;
@@ -301,11 +306,13 @@ export function assignDayAmount(transactions: Transaction[], company: Company, o
   return result;
 }
 
-const gapText = (gap: number) => (gap ? ` (lệch ${gap} ngày)` : '');
+/** "2 ngày trước" = hóa đơn lập trước ngày nhận tiền 2 ngày; "2 ngày sau" = hóa đơn lập sau ngày nhận tiền. */
+const offsetWords = (offset: number) => `${Math.abs(offset)} ngày ${offset < 0 ? 'trước' : 'sau'}`;
+const gapText = (gap: number, offset?: number) => (!gap ? '' : offset === undefined ? ` (lệch ${gap} ngày)` : ` (${offsetWords(offset)})`);
 
-/** Chuỗi hiển thị cho cột "Khớp sổ bán hàng": tên khách kèm "(lệch n ngày)" nếu không cùng ngày, nhiều khách cách nhau "; ". */
+/** Chuỗi hiển thị cho cột "Khớp sổ bán hàng": tên khách kèm "(n ngày trước / sau)" nếu không cùng ngày, nhiều khách cách nhau "; ". */
 export function formatDayAmount(candidates: DayAmountCandidate[]): string {
-  return candidates.map((candidate) => `${candidate.name}${gapText(candidate.gap)}`).join('; ');
+  return candidates.map((candidate) => `${candidate.name}${gapText(candidate.gap, candidate.offset)}`).join('; ');
 }
 
 export interface IncomingMatch {
@@ -384,6 +391,9 @@ export function allDayAmountMatches(transaction: Transaction, company: Company):
     .filter((entry) => entry.total === amount && gapOf(entry) <= tolerance && !ANONYMOUS.test(normalizeText(entry.name)))
     .sort(byGap);
   return sameAmount.map(
-    (entry) => `${entry.name} (${invoiceText(entry)}ngày ${entry.date}, ${gapOf(entry) ? `lệch ${gapOf(entry)} ngày` : 'cùng ngày'})`,
+    (entry) => {
+      const offset = Math.round(((parseVnDate(entry.date)?.getTime() ?? Number.NaN) - date.getTime()) / DAY_MS);
+      return `${entry.name} (${invoiceText(entry)}ngày ${entry.date}, ${offset ? offsetWords(offset) : 'cùng ngày'})`;
+    },
   );
 }

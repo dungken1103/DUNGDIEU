@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useMemo, useRef, useState } from 'react';
+import { PurchaseVoucherPanel } from './PurchaseVoucherPanel';
 import { ArrowDownToLine, Eye, FileArchive, LayoutGrid, ReceiptText, UploadCloud, X } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
 import { formatMoney, matchesSearch } from '../lib/text';
@@ -9,6 +10,7 @@ import { InvoiceDetailModal, type InvoiceView } from './InvoiceDetailModal';
 import { ExpandableText } from './ExpandableText';
 import { PortalSyncBar, type SyncedList } from './PortalSyncBar';
 import { PdfBatchPanel } from './PdfBatchPanel';
+import { ExtensionInstall } from './ExtensionInstall';
 
 type Kind = 'purchase' | 'sold';
 
@@ -50,9 +52,11 @@ async function downloadGet(url: string, fileName: string) {
 export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void; sync?: boolean }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [syncedRange, setSyncedRange] = useState(''); // khoảng ngày của lượt đồng bộ đang hiện
   const [job, setJob] = useState<PortalJob | null>(null);
   const [selected, setSelected] = useState<PortalInvoice | null>(null);
   const [pdfOpen, setPdfOpen] = useState(false);
+  const [voucherOpen, setVoucherOpen] = useState(false);
   const [pdfAuto, setPdfAuto] = useState(false); // đồng bộ xong → tự mở bảng PDF và tự tải
   const [query, setQuery] = useState('');
   const invoiceValues = useCallback((invoice: PortalInvoice): Record<string, unknown> => ({
@@ -122,7 +126,8 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
   const removeFile = (kind: Kind, index: number) => void upload({ ...files, [kind]: files[kind].filter((_file, i) => i !== index) });
 
   /** Danh sách tiện ích đồng bộ gửi về → máy chủ đọc như data.json của tiện ích → hiện bảng. */
-  const importSynced = async (lists: SyncedList[]) => {
+  const importSynced = async (lists: SyncedList[], range = '') => {
+    setSyncedRange(range);
     setBusy(true);
     setError('');
     try {
@@ -163,7 +168,7 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
   return (
     <main className="min-h-screen pb-12">
       <header className="app-header">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-2.5 sm:px-6 lg:px-8">
+        <div className="page-wide flex items-center justify-between gap-4 py-2.5">
           <div className="flex items-center gap-3">
             <div className="brand-mark"><ReceiptText size={20} /></div>
             <div className="font-bold tracking-tight text-slate-900">Sổ Sách <span className="font-normal text-slate-400">· {sync ? 'Đồng bộ hóa đơn (thử nghiệm)' : 'Hóa đơn điện tử'}</span></div>
@@ -172,10 +177,10 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
         </div>
       </header>
 
-      <div className="mx-auto max-w-7xl space-y-5 px-4 pt-6 sm:px-6 lg:px-8">
+      <div className="page-wide space-y-5 pt-6">
         {sync && (
           <>
-            <PortalSyncBar onSynced={importSynced} />
+            <PortalSyncBar onSynced={importSynced} onStart={() => { setJob(null); setSyncedRange(''); setError(''); setPdfOpen(false); }} />
             {busy && <div className="flex items-center justify-center gap-2 text-sm text-slate-600"><span className="spinner spinner-dark" /> Đang đọc hóa đơn…</div>}
             {error && <div className="error-banner" role="alert">{error}</div>}
           </>
@@ -186,7 +191,10 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
           <p className="eyebrow">CÁCH LẤY HÓA ĐƠN</p>
           <h2>Tải hàng loạt từ hoadondientu.gdt.gov.vn bằng tiện ích trình duyệt</h2>
           <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-sm text-slate-700">
-            <li><b>Cài tiện ích một lần</b> (Chrome / Edge / Cốc Cốc): mở trang <code>chrome://extensions</code> (Edge: <code>edge://extensions</code>) → bật <b>Chế độ nhà phát triển</b> → <b>Tải tiện ích đã giải nén</b> → chọn thư mục <code>extension</code> của Sổ Sách.</li>
+            <li>
+              <b>Cài tiện ích một lần</b> trên mỗi máy (Chrome / Edge / Cốc Cốc):
+              <div className="mt-2 rounded-lg border border-slate-200 p-3"><ExtensionInstall file="so-sach-hoa-don.zip" name="tải hóa đơn" /></div>
+            </li>
             <li>Vào <a className="font-semibold text-teal-700 underline" href="https://hoadondientu.gdt.gov.vn" target="_blank" rel="noreferrer">hoadondientu.gdt.gov.vn</a> và <b>đăng nhập như bình thường</b>.</li>
             <li>Tra cứu trên cổng như bình thường: chọn ngày, gõ captcha, <b>Tìm kiếm</b>.</li>
             <li>Bấm nút <b>“⬇ Sổ Sách: Tải hóa đơn”</b> ở góc dưới bên phải trang cổng → <b>Tải XML tất cả hóa đơn trong bảng</b>. Tiện ích tự bấm từng hóa đơn, xong lưu 1 file <code>SoSach_HoaDon_….zip</code>.</li>
@@ -213,6 +221,7 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
               <div>
                 <p className="eyebrow">KẾT QUẢ</p>
                 <h2>{job.invoices.length.toLocaleString('vi-VN')} hóa đơn</h2>
+                {sync && syncedRange && <p className="mt-1 text-sm font-semibold text-teal-800">Đồng bộ ngày lập {syncedRange}</p>}
                 {job.phase && <p className="mt-1 text-sm font-medium text-slate-700">{job.phase}</p>}
                 <p className="muted mt-1 text-sm">
                   Mua vào {summary.purchase.count} ({formatMoney(summary.purchase.total)} ₫) · Bán ra {summary.sold.count} ({formatMoney(summary.sold.total)} ₫) ·{' '}
@@ -225,6 +234,11 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
                     <ArrowDownToLine size={15} /> Chi tiết {kind === 'purchase' ? 'mua vào' : 'bán ra'} (.xlsx)
                   </button>
                 ))}
+                {sync && summary.purchase.count > 0 && (
+                  <button className="button button-secondary" title="Xuất theo mẫu Mua hàng trong nước để nhập vào phần mềm ASP kế toán" onClick={() => setVoucherOpen(true)} type="button">
+                    <ArrowDownToLine size={15} /> Chứng từ mua hàng (mẫu ASP)
+                  </button>
+                )}
                 {sync && (
                   <button className="button button-primary" title="Thử nghiệm: lấy PDF bản gốc từ trang tra cứu của nhà cung cấp hóa đơn (MISA, M-Invoice) theo mã tra cứu" onClick={() => { setPdfAuto(false); setPdfOpen(true); }} type="button">
                     <FileArchive size={15} /> Tải PDF gốc hàng loạt
@@ -237,6 +251,7 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
                 )}
               </div>
             </div>
+            {voucherOpen && <PurchaseVoucherPanel jobId={job.id} count={summary.purchase.count} onClose={() => setVoucherOpen(false)} />}
             {job.errors.length > 0 && <div className="warning-banner mx-5 mb-4">{job.errors.length} hóa đơn không lấy được chi tiết / XML: {job.errors.slice(0, 3).join(' · ')}{job.errors.length > 3 ? '…' : ''}</div>}
             <div className="px-5 pb-3">
               <SearchInput className="w-full sm:w-[28rem]" value={query} onChange={setQuery} placeholder="Tìm số HĐ, ký hiệu, MST, người bán / mua, tên hàng hóa, số tiền…" suggestFrom={searchSuggestions} count={shownInvoices.length} total={job.invoices.length} />

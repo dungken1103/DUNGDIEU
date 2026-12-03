@@ -13,6 +13,8 @@ export interface VoucherBuild {
   cashPayments: VoucherRow[];
   voucherNoById: Map<string, string>;
   issues: Issue[];
+  /** Số giao dịch còn trống TK Nợ / TK Có: chỉ nhắc, không tính là lỗi (ô trống đã tô ở bảng Hạch toán). */
+  missingAccounts: number;
 }
 
 const pad = (value: number) => String(value).padStart(4, '0');
@@ -87,6 +89,7 @@ export function buildVouchers(
   const cashPayments: VoucherRow[] = [];
   const voucherNoById = new Map<string, string>();
   const issues: Issue[] = [];
+  let missingAccounts = 0;
 
   transactions.forEach((transaction, position) => {
     const accounting = transaction.accounting;
@@ -111,8 +114,7 @@ export function buildVouchers(
       });
 
     if (!accounting) return problem('chưa có thông tin hạch toán (chưa chọn công ty).');
-    if (!accounting.debitAccount) problem('chưa có TK Nợ.');
-    if (!accounting.creditAccount) problem('chưa có TK Có.');
+    if (!accounting.debitAccount || !accounting.creditAccount) missingAccounts += 1;
     if (accounting.objectStatus === 'AMBIGUOUS' && !accounting.objectCode) {
       problem(`tên "${accounting.objectName}" khớp nhiều đối tượng (${accounting.candidates.join(', ')}) — cần chọn một.`);
     }
@@ -127,6 +129,8 @@ export function buildVouchers(
       documentDate: transaction.transactionDate,
       // Luôn ghi MÃ đối tượng (khớp sổ bán / mua hàng thì là mã khách hàng / NCC trong sổ); không ghi tên.
       objectCode: accounting.objectCode,
+      // Cột "Tên đối tượng" của mẫu AMIS / SME (mẫu ASP không có cột này).
+      objectName: objectLabel,
       bankAccountNo: statementAccount?.accountNumber || header?.accountNumber || '',
       bankName: statementAccount?.bankName || header?.bankName || '',
       reason: '',
@@ -175,7 +179,8 @@ export function buildVouchers(
       reasonDescription: paidTo,
       paymentMethod: settings.paymentMethod,
       paymentContent: paidTo,
-      receiverAccountNo: otherOwnAccount?.accountNumber || '',
+      // Chuyển sang TK khác của chính công ty → số TK đó; không thì số TK đối ứng (bên nhận) nếu sao kê có cột này.
+      receiverAccountNo: otherOwnAccount?.accountNumber || transaction.counterAccount || '',
       receiverBankName: otherOwnAccount?.bankName || '',
     };
 
@@ -222,5 +227,5 @@ export function buildVouchers(
     }
   });
 
-  return { receipts, payments, cashReceipts, cashPayments, voucherNoById, issues };
+  return { receipts, payments, cashReceipts, cashPayments, voucherNoById, issues, missingAccounts };
 }

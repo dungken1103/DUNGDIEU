@@ -3,8 +3,22 @@ import type { Issue, NumberingSettings } from '../types/transaction';
 import type { VoucherBuild } from '../lib/vouchers';
 
 export type ExportKind = 'receipts' | 'payments' | 'cash-receipts' | 'cash-payments' | 'new-objects' | 'statement' | 'all';
+/** Phần mềm kế toán nhận file import (mẫu file khác nhau). */
+export type ExportFormat = 'ASP' | 'AMIS' | 'SME';
+
+const FORMATS: { id: ExportFormat; name: string; note: string }[] = [
+  { id: 'ASP', name: 'ASP Kế toán', note: 'Mẫu đang dùng từ trước' },
+  { id: 'AMIS', name: 'MISA AMIS', note: 'AMIS Kế toán (bản web)' },
+  { id: 'SME', name: 'MISA SME', note: 'Phần mềm cài trên máy' },
+];
+
+/** Loại phiếu phần mềm chưa có file mẫu: nút mờ kèm lý do, file .zip bỏ qua loại này. */
+const MISSING_TEMPLATES: Partial<Record<ExportFormat, ExportKind[]>> = {};
+export const hasTemplate = (format: ExportFormat, kind: ExportKind) => !MISSING_TEMPLATES[format]?.includes(kind);
 
 interface ExportPanelProps {
+  format: ExportFormat | null;
+  onFormatChange: (format: ExportFormat) => void;
   numbering: NumberingSettings;
   onNumberingChange: (numbering: NumberingSettings) => void;
   build: VoucherBuild | null;
@@ -20,6 +34,8 @@ interface ExportPanelProps {
 const uniqueNumbers = (rows: VoucherBuild['receipts']) => [...new Set(rows.map((row) => String(row.voucherNo)))];
 
 export function ExportPanel({
+  format,
+  onFormatChange,
   numbering,
   onNumberingChange,
   build,
@@ -37,16 +53,35 @@ export function ExportPanel({
   const cashPaymentNumbers = build ? uniqueNumbers(build.cashPayments) : [];
   const blocked = blockingIssues.length > 0 && !override;
   const change = (patch: Partial<NumberingSettings>) => onNumberingChange({ ...numbering, ...patch });
+  const paymentsMissing = !!format && !hasTemplate(format, 'payments');
 
   return (
     <section className="card">
       <div className="section-heading">
         <div>
           <p className="eyebrow">XUẤT FILE</p>
-          <h2>Xuất file import (mẫu MISA)</h2>
+          <h2>Xuất file import phần mềm kế toán</h2>
           <p className="muted mt-1">Tiền vào → Phiếu thu tiền gửi (PT), tiền ra → Phiếu chi tiền gửi (UNC). Một giao dịch = một số chứng từ.</p>
         </div>
       </div>
+
+      <fieldset className="mt-5">
+        <legend className="text-sm font-semibold text-slate-800">1. Chọn phần mềm nhận file</legend>
+        <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          {FORMATS.map((item) => (
+            <label key={item.id} className={`format-option ${format === item.id ? 'format-option-active' : ''}`}>
+              <input type="radio" name="export-format" checked={format === item.id} onChange={() => onFormatChange(item.id)} />
+              <span>
+                <b>{item.name}</b>
+                <small>{item.note}</small>
+              </span>
+            </label>
+          ))}
+        </div>
+        {paymentsMissing && (
+          <p className="mt-2 text-xs text-amber-700">Chưa có file mẫu Phiếu chi tiền gửi cho phần mềm này nên chưa xuất được loại phiếu này.</p>
+        )}
+      </fieldset>
 
       <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-2">
         <fieldset className="option-group">
@@ -101,6 +136,13 @@ export function ExportPanel({
         </div>
       )}
 
+      {/* Thiếu TK Nợ / Có không tính là lỗi (có thể hàng nghìn dòng): chỉ nhắc một dòng, ô trống đã tô ở bảng Hạch toán. */}
+      {build && build.missingAccounts > 0 && (
+        <div className="note-box mt-4">
+          {build.missingAccounts} giao dịch chưa có TK Nợ / TK Có — ô TK sẽ để trống trong file. Điền ở bước Hạch toán (lọc “Thiếu TK Nợ/Có”) nếu cần.
+        </div>
+      )}
+
       {blockingIssues.length > 0 && (
         <div className="block-box mt-4">
           <div className="flex items-center gap-2 font-semibold text-rose-700"><ShieldAlert size={16} /> Còn {blockingIssues.length} lỗi chưa xử lý — chưa nên import</div>
@@ -119,6 +161,11 @@ export function ExportPanel({
         </div>
       )}
 
+      {!format ? (
+        <div className="export-bar mt-4">
+          <div className="text-sm font-semibold text-slate-700">Chọn phần mềm nhận file ở mục 1 ở trên để hiện các nút xuất.</div>
+        </div>
+      ) : (
       <div className="export-bar mt-4">
         <div className="text-xs">
           {blocked && (
@@ -138,8 +185,9 @@ export function ExportPanel({
           <button className="button button-primary" disabled={blocked || !build?.receipts.length || exporting !== null} onClick={() => onExport('receipts')} type="button">
             <ArrowDownToLine size={16} /> {exporting === 'receipts' ? 'Đang xuất…' : 'Phiếu thu tiền gửi'}
           </button>
-          <button className="button button-primary" disabled={blocked || !build?.payments.length || exporting !== null} onClick={() => onExport('payments')} type="button">
-            <ArrowDownToLine size={16} /> {exporting === 'payments' ? 'Đang xuất…' : 'Phiếu chi tiền gửi'}
+          <button className="button button-primary" disabled={blocked || paymentsMissing || !build?.payments.length || exporting !== null} onClick={() => onExport('payments')} type="button"
+            title={paymentsMissing ? 'Chưa có file mẫu Phiếu chi tiền gửi cho phần mềm này.' : ''}>
+            <ArrowDownToLine size={16} /> {exporting === 'payments' ? 'Đang xuất…' : `Phiếu chi tiền gửi${paymentsMissing ? ' (chưa có mẫu)' : ''}`}
           </button>
           {/* Luôn hiện để người dùng biết có loại phiếu này; chưa có giao dịch thì mờ kèm lý do. */}
           <button
@@ -161,11 +209,12 @@ export function ExportPanel({
             <ArrowDownToLine size={16} /> {exporting === 'cash-payments' ? 'Đang xuất…' : `Phiếu chi tiền mặt${build?.cashPayments.length ? '' : ' (0)'}`}
           </button>
           <button className="button button-primary" disabled={exporting !== null} onClick={() => onExport('all')} type="button"
-            title={blocked ? 'Còn lỗi chưa xử lý: file .zip sẽ không có Phiếu thu / Phiếu chi' : 'Sao kê chi tiết, Phiếu thu, Phiếu chi, Đối tượng mới trong một file .zip'}>
+            title={blocked ? 'Còn lỗi chưa xử lý: file .zip sẽ không có Phiếu thu / Phiếu chi' : `Sao kê chi tiết, Phiếu thu, Phiếu chi${paymentsMissing ? ' (trừ Phiếu chi tiền gửi: chưa có mẫu)' : ''}, Đối tượng mới trong một file .zip`}>
             <FileArchive size={16} /> {exporting === 'all' ? 'Đang xuất…' : blocked ? 'Tải tất cả (.zip) — chưa gồm phiếu thu/chi' : 'Tải tất cả (.zip)'}
           </button>
         </div>
       </div>
+      )}
     </section>
   );
 }

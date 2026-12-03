@@ -26,12 +26,39 @@ const GROUPS: [string, string][] = [
   ['company', 'Công ty, danh mục, quy tắc'],
   ['statement', 'Bóc tách sao kê'],
   ['invoice', 'Đọc hóa đơn'],
+  ['taxportal', 'Cổng thuế / đồng bộ hóa đơn'],
   ['export', 'Xuất file'],
   ['session', 'Phiên làm việc'],
   ['key', 'API key'],
+  ['feature', 'Ẩn / hiện card'],
 ];
 
 const formatTime = (value: string) => new Date(value).toLocaleString('vi-VN');
+
+/** Dòng nhật ký cũ (trước 02/12/2026) chỉ ghi đường dẫn API: đổi sang chữ khi hiển thị. */
+const LEGACY_ROUTES: [RegExp, string][] = [
+  [/^POST \/tax-portal\/import/, 'Nhập hóa đơn tải từ cổng thuế'],
+  [/^POST \/tax-portal\/pdf-zip/, 'Tải gói PDF hóa đơn gốc (Hoa_don_PDF_goc.zip)'],
+  [/^POST \/tax-portal\/login/, 'Đăng nhập cổng hóa đơn điện tử'],
+  [/^POST \/tax-portal\/logout/, 'Đăng xuất cổng hóa đơn điện tử'],
+  [/^POST \/tax-portal\/sync\/[^/]+\/cancel/, 'Hủy đồng bộ hóa đơn'],
+  [/^POST \/tax-portal\/sync/, 'Đồng bộ hóa đơn từ cổng thuế'],
+  [/^POST \/export\/all/, 'Xuất file Sao_ke_va_chung_tu.zip (sao kê + chứng từ)'],
+  [/^POST \/export\/receipts/, 'Xuất file Phieu_thu_tien_gui.xlsx'],
+  [/^POST \/export\/payments/, 'Xuất file Phieu_chi_tien_gui.xlsx'],
+  [/^POST \/export\/cash-receipts/, 'Xuất file Phieu_thu_tien_mat.xlsx'],
+  [/^POST \/export\/cash-payments/, 'Xuất file Phieu_chi_tien_mat.xlsx'],
+  [/^POST \/export\/new-objects/, 'Xuất file Danh_sach_doi_tuong_moi.xlsx'],
+  [/^POST \/export\/statement/, 'Xuất file Sao_ke_tai_khoan.xlsx'],
+];
+
+function readableSummary(row: AuditRow) {
+  if (row.action !== 'other') return row.summary;
+  const raw = row.summary.replace(/^Thao tác khác: /, '');
+  const match = LEGACY_ROUTES.find(([pattern]) => pattern.test(raw));
+  // Giữ phần "— THẤT BẠI: …" của dòng gốc.
+  return match ? `${match[1]}${raw.replace(/^\S+ \S+/, '')}` : row.summary;
+}
 
 /** Nhật ký thao tác (admin): ai làm gì, lúc nào, thành công hay thất bại. */
 export function AuditPanel({ onClose }: { onClose: () => void }) {
@@ -40,7 +67,12 @@ export function AuditPanel({ onClose }: { onClose: () => void }) {
   const [userId, setUserId] = useState('');
   const [action, setAction] = useState('');
   const [search, setSearch] = useState('');
-  const auditValues = useCallback((row: AuditRow): Record<string, unknown> => ({ at: formatTime(row.at), user: row.userEmail, summary: row.summary, count: row.count, ip: row.ip }), []);
+  const [companies, setCompanies] = useState<Map<string, string>>(new Map());
+  const companyOf = useCallback((row: AuditRow) => (row.entityType === 'company' && row.entityId ? companies.get(row.entityId) || '(công ty đã xóa)' : ''), [companies]);
+  const auditValues = useCallback(
+    (row: AuditRow): Record<string, unknown> => ({ at: formatTime(row.at), user: row.userEmail, company: companyOf(row), summary: readableSummary(row), count: row.count, ip: row.ip }),
+    [companyOf],
+  );
   const excel = useExcelFilter(auditValues);
   const [failedOnly, setFailedOnly] = useState(false);
   const [error, setError] = useState('');
@@ -66,13 +98,14 @@ export function AuditPanel({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     api.get<User[]>('/auth/users').then(({ data }) => setUsers(data)).catch(() => undefined);
+    api.get<{ id: string; name: string }[]>('/companies').then(({ data }) => setCompanies(new Map(data.map((item) => [item.id, item.name])))).catch(() => undefined);
   }, []);
 
   const visible = failedOnly ? rows.filter((row) => !row.success) : rows;
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true">
-      <section className="card max-h-[90vh] w-full max-w-6xl overflow-y-auto">
+      <section className="card panel-modal">
         <div className="section-heading">
           <div>
             <p className="eyebrow">QUẢN TRỊ</p>
@@ -101,18 +134,19 @@ export function AuditPanel({ onClose }: { onClose: () => void }) {
         <div className="table-scroll mt-4">
           <table className="transaction-table">
             <thead>
-              <tr><th>Thời gian</th><th>Người dùng</th><th>Thao tác</th><th>Số lần</th><th>IP</th></tr>
+              <tr><th>Thời gian</th><th>Người dùng</th><th>Công ty</th><th>Thao tác</th><th>Số lần</th><th>IP</th></tr>
               <tr>
-                {['at', 'user', 'summary', 'count', 'ip'].map((name) => <ExcelFilterCell key={name} name={name} rows={visible} state={excel} />)}
+                {['at', 'user', 'company', 'summary', 'count', 'ip'].map((name) => <ExcelFilterCell key={name} name={name} rows={visible} state={excel} />)}
               </tr>
             </thead>
             <tbody>
-              {!visible.length && <tr><td className="empty-table" colSpan={5}>{loading ? 'Đang tải…' : 'Chưa có thao tác nào.'}</td></tr>}
+              {!visible.length && <tr><td className="empty-table" colSpan={6}>{loading ? 'Đang tải…' : 'Chưa có thao tác nào.'}</td></tr>}
               {excel.apply(visible).map((row) => (
                 <tr key={row.id} className={row.success ? '' : 'row-error'}>
                   <td className="whitespace-nowrap text-xs">{formatTime(row.at)}</td>
                   <td className="text-xs">{row.userEmail || '—'}</td>
-                  <td className="text-sm">{row.summary}</td>
+                  <td className="max-w-48 text-xs">{companyOf(row)}</td>
+                  <td className="text-sm">{readableSummary(row)}</td>
                   <td className="text-xs">{row.count > 1 ? row.count : ''}</td>
                   <td className="text-[11px] text-slate-500">{row.ip || ''}</td>
                 </tr>

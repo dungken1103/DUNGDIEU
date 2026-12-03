@@ -101,6 +101,8 @@ export function TransactionTable({
     () => new Map(transactions.map((item) => [item.id, extractAllNames(item.description, ownNames)])),
     [transactions, ownNames],
   );
+  // Sao kê có cột "Tài khoản đối ứng" (ít nhất 1 dòng có số / tên bên kia) → hiện thêm cột "TK đối ứng".
+  const hasCounter = useMemo(() => transactions.some((item) => item.counterName || item.counterAccount), [transactions]);
   const objectOptions = useMemo(
     () => (company ? [...company.customers, ...company.suppliers, ...(company.employees || [])] : []),
     [company],
@@ -127,14 +129,14 @@ export function TransactionTable({
   // Lọc kiểu Excel theo từng cột — mỗi chế độ (Kiểm tra số liệu / Hạch toán) một bộ lọc riêng.
   const reviewValues = useCallback((transaction: Transaction): Record<string, unknown> => ({
     stt: sttById.get(transaction.id), date: transaction.transactionDate, doc: transaction.documentNo, desc: transaction.description,
-    names: namesById.get(transaction.id), category: categoryOf(transaction), debit: transaction.debitAmount, credit: transaction.creditAmount,
+    names: namesById.get(transaction.id), counter: counterOf(transaction), category: categoryOf(transaction), debit: transaction.debitAmount, credit: transaction.creditAmount,
     balance: transaction.balance, page: transaction.pageNumber,
   }), [sttById, namesById]);
   const accountingValues = useCallback((transaction: Transaction): Record<string, unknown> => {
     const a = transaction.accounting;
     return {
       stt: sttById.get(transaction.id), date: transaction.transactionDate, desc: transaction.description, names: namesById.get(transaction.id),
-      credit: transaction.creditAmount, debit: transaction.debitAmount,
+      counter: counterOf(transaction), credit: transaction.creditAmount, debit: transaction.debitAmount,
       // Đối tượng: 'mã — tên' (danh sách lọc gom theo đối tượng).
       object: [a?.objectCode, a?.exportName || a?.objectName].filter(Boolean).join(' — '),
       sameDay: company?.settings.dayAmountColumnMode === 'ALL' ? a?.sameDayAmountAll : a?.sameDayAmountObject,
@@ -163,7 +165,7 @@ export function TransactionTable({
         if (query.trim()) {
           const a = transaction.accounting;
           if (!matchesSearch(query, transaction.transactionDate, transaction.documentNo, transaction.description, transaction.debitAmount, transaction.creditAmount,
-            a?.objectName, a?.objectCode, a?.exportName, a?.debitAccount, a?.creditAccount, a?.reason, a?.ledgerRef)) return false;
+            a?.objectName, a?.objectCode, a?.exportName, a?.debitAccount, a?.creditAccount, a?.reason, a?.ledgerRef, transaction.counterName, transaction.counterAccount)) return false;
         }
         const direction = directionOf(transaction);
         if (mode === 'REVIEW') {
@@ -234,6 +236,13 @@ export function TransactionTable({
           item.id === id ||
           (applyToSameName && !!sourceName && item.accounting?.objectName === sourceName && directionOf(item) === sourceDirection);
         if (!sameGroup || !item.accounting) return item;
+        // Dòng cùng tên nhưng CHƯA có đối tượng: không chép TK Nợ / Có sang (không có đối tượng thì không gán TK, vd 331).
+        if (item.id !== id && !item.accounting.objectCode?.trim() && !patch.objectCode?.trim()) {
+          const { debitAccount: _debit, creditAccount: _credit, ...rest } = patch;
+          const { debitAccount: _manualDebit, creditAccount: _manualCredit, ...restManual } = manual;
+          if (!Object.keys(rest).length) return item;
+          return { ...item, accounting: { ...item.accounting, ...rest, manual: { ...item.accounting.manual, ...restManual } } };
+        }
         return { ...item, accounting: { ...item.accounting, ...patch, manual: { ...item.accounting.manual, ...manual } } };
       }),
     );
@@ -367,10 +376,10 @@ export function TransactionTable({
           <table className="transaction-table">
             <thead>
               <tr>
-                <th>STT</th><th>Ngày</th><th>Số CT</th><th>Diễn giải</th><th>Tên người / công ty</th><th>Phân loại</th><th className="text-right">Ghi nợ (chi)</th><th className="text-right">Ghi có (thu)</th><th className="text-right">Số dư</th><th>Nguồn</th><th />
+                <th>STT</th><th>Ngày</th><th>Số CT</th><th>Diễn giải</th><th>Tên người / công ty</th>{hasCounter && <th title="Tên và số tài khoản của bên kia, in trong cột đối ứng của sao kê">TK đối ứng</th>}<th>Phân loại</th><th className="text-right">Ghi nợ (chi)</th><th className="text-right">Ghi có (thu)</th><th className="text-right">Số dư</th><th>Nguồn</th><th />
               </tr>
               <tr>
-                {['stt', 'date', 'doc', 'desc', 'names', 'category', 'debit', 'credit', 'balance', 'page', ''].map((name, index) => (
+                {['stt', 'date', 'doc', 'desc', 'names', ...(hasCounter ? ['counter'] : []), 'category', 'debit', 'credit', 'balance', 'page', ''].map((name, index) => (
                   <ExcelFilterCell key={index} name={name || undefined} rows={baseRows} state={reviewExcel} />
                 ))}
               </tr>
@@ -393,6 +402,7 @@ export function TransactionTable({
                     <td><Editable highlight={uncertain.has('documentNo')} value={transaction.documentNo} onChange={(value) => updateText(transaction.id, 'documentNo', value)} /></td>
                     <td className="min-w-64"><Editable highlight={uncertain.has('description')} value={transaction.description} onChange={(value) => updateText(transaction.id, 'description', value)} multiline /></td>
                     <td className="max-w-48"><NameCell names={namesById.get(transaction.id) || []} description={transaction.description} /></td>
+                    {hasCounter && <td className="max-w-48"><CounterCell transaction={transaction} /></td>}
                     <td className="min-w-40">
                       <select className="cell-select" value={categoryOf(transaction)} onChange={(event) => updateCategory(transaction.id, event.target.value)}>
                         {CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}
@@ -425,17 +435,17 @@ export function TransactionTable({
                   </tr>
                 );
               })}
-              {!pageRows.length && <tr><td className="empty-table" colSpan={11}>Không có giao dịch phù hợp với bộ lọc.</td></tr>}
+              {!pageRows.length && <tr><td className="empty-table" colSpan={hasCounter ? 12 : 11}>Không có giao dịch phù hợp với bộ lọc.</td></tr>}
             </tbody>
           </table>
         ) : (
           <table className="transaction-table accounting-table">
             <thead>
               <tr>
-                <th>STT</th><th>Ngày</th><th>Diễn giải</th><th>Tên người / công ty</th><th className="text-right">Thu</th><th className="text-right">Chi</th><th>Đối tượng</th><th title={company?.settings.dayAmountColumnMode === 'ALL' ? 'Tất cả hóa đơn trùng tiền + ngày trong hạn (tham khảo)' : 'Hóa đơn cùng số tiền, lệch ngày trong hạn (đã lọc)'}>Khớp sổ bán hàng{company?.settings.dayAmountColumnMode === 'ALL' ? ' (tất cả)' : ''}</th><th>TK Nợ</th><th>TK Có</th><th>Diễn giải lý do</th><th>Hóa đơn</th><th>Số CT</th><th>Loại phiếu</th>
+                <th>STT</th><th>Ngày</th><th>Diễn giải</th><th>Tên người / công ty</th>{hasCounter && <th title="Tên và số tài khoản của bên kia, in trong cột đối ứng của sao kê">TK đối ứng</th>}<th className="text-right">Thu</th><th className="text-right">Chi</th><th>Đối tượng</th><th title={company?.settings.dayAmountColumnMode === 'ALL' ? 'Tất cả hóa đơn trùng tiền + ngày trong hạn (tham khảo)' : 'Hóa đơn cùng số tiền, lệch ngày trong hạn (đã lọc)'}>Khớp sổ bán hàng{company?.settings.dayAmountColumnMode === 'ALL' ? ' (tất cả)' : ''}</th><th>TK Nợ</th><th>TK Có</th><th>Diễn giải lý do</th><th>Hóa đơn</th><th>Số CT</th><th>Loại phiếu</th>
               </tr>
               <tr>
-                {['stt', 'date', 'desc', 'names', 'credit', 'debit', 'object', 'sameDay', 'debitAccount', 'creditAccount', 'reason', 'invoices', 'voucherNo', 'voucherType'].map((name) => (
+                {['stt', 'date', 'desc', 'names', ...(hasCounter ? ['counter'] : []), 'credit', 'debit', 'object', 'sameDay', 'debitAccount', 'creditAccount', 'reason', 'invoices', 'voucherNo', 'voucherType'].map((name) => (
                   <ExcelFilterCell key={name} name={name} rows={baseRows} state={accountingExcel} />
                 ))}
               </tr>
@@ -450,13 +460,14 @@ export function TransactionTable({
                   <tr className={`${missing ? 'row-uncertain' : ''} ${accounting?.excluded || transaction.duplicateOf ? 'row-excluded' : ''} ${focusId === transaction.id ? 'row-focus' : ''}`} key={transaction.id} id={`row-${transaction.id}`}>
                     <td className="text-slate-400">{sttById.get(transaction.id)}{duplicateBadge(transaction)}</td>
                     <td className="whitespace-nowrap">{transaction.transactionDate}</td>
-                    <td className="max-w-72">
+                    <td className="min-w-60 max-w-72 2xl:max-w-[30rem]">
                       <ExpandableText text={transaction.description} lines={2} />
                       {onCreateRule && (
                         <button className="link-button mt-0.5 text-[11px]" onClick={() => onCreateRule(transaction)} title="Tạo quy tắc hạch toán cho các giao dịch có diễn giải giống dòng này" type="button">+ Quy tắc</button>
                       )}
                     </td>
                     <td className="max-w-48"><NameCell names={namesById.get(transaction.id) || []} description={transaction.description} /></td>
+                    {hasCounter && <td className="max-w-48"><CounterCell transaction={transaction} /></td>}
                     <td className="text-right text-emerald-700">{transaction.creditAmount ? formatMoney(transaction.creditAmount) : ''}</td>
                     <td className="text-right text-rose-700">{transaction.debitAmount ? formatMoney(transaction.debitAmount) : ''}</td>
                     <td className="min-w-40 max-w-56">
@@ -537,7 +548,7 @@ export function TransactionTable({
                   </tr>
                 );
               })}
-              {!pageRows.length && <tr><td className="empty-table" colSpan={14}>Không có giao dịch phù hợp với bộ lọc.</td></tr>}
+              {!pageRows.length && <tr><td className="empty-table" colSpan={hasCounter ? 15 : 14}>Không có giao dịch phù hợp với bộ lọc.</td></tr>}
             </tbody>
           </table>
         )}
@@ -557,6 +568,11 @@ export function TransactionTable({
 }
 
 /** Có tên thì liệt kê từng tên; không tách được tên thì để nguyên nội dung chi tiết. */
+/** Giá trị lọc / tìm của cột "TK đối ứng". */
+function counterOf(transaction: Transaction) {
+  return [transaction.counterName, transaction.counterAccount].filter(Boolean).join(' — ');
+}
+
 function NameCell({ names, description }: { names: string[]; description: string }) {
   if (!names.length) {
     return <ExpandableText className="text-slate-500" text={description} lines={2} />;
@@ -564,6 +580,17 @@ function NameCell({ names, description }: { names: string[]; description: string
   return (
     <div title={names.join('\n')}>
       {names.map((name) => <ExpandableText key={name} textClassName="font-medium text-slate-700" text={name} />)}
+    </div>
+  );
+}
+
+/** Cột "TK đối ứng": tên tài khoản bên kia (đậm) + số tài khoản bên dưới — đúng như in trên sao kê. */
+function CounterCell({ transaction }: { transaction: Transaction }) {
+  if (!transaction.counterName && !transaction.counterAccount) return null;
+  return (
+    <div>
+      {transaction.counterName && <ExpandableText textClassName="font-medium text-sky-800" text={transaction.counterName} />}
+      {transaction.counterAccount && <div className="text-[11px] text-slate-500">{transaction.counterAccount}</div>}
     </div>
   );
 }

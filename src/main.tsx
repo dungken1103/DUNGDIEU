@@ -4,11 +4,12 @@ import App from './App';
 import { LoginScreen, PendingScreen } from './components/AuthScreen';
 import { HomePage, type ModuleId } from './components/HomePage';
 import { InvoicePortalPage } from './components/InvoicePortalPage';
+import { LaborPage } from './components/LaborPage';
 import { AuthProvider, useAuth } from './lib/auth';
 import './styles.css';
 
 /** Màn hình theo địa chỉ: #/sao-ke = sao kê → MISA; còn lại = trang chủ (F5 vẫn giữ đúng màn hình). */
-const HASH_BY_MODULE: Record<ModuleId, string> = { statement: '#/sao-ke', invoices: '#/hoa-don', invoiceSync: '#/dong-bo-hoa-don' };
+const HASH_BY_MODULE: Record<ModuleId, string> = { statement: '#/sao-ke', invoices: '#/hoa-don', invoiceSync: '#/dong-bo-hoa-don', labor: '#/nguoi-lao-dong' };
 const moduleFromHash = (): ModuleId | 'home' =>
   (Object.entries(HASH_BY_MODULE).find(([, hash]) => hash === window.location.hash)?.[0] as ModuleId | undefined) || 'home';
 
@@ -41,7 +42,9 @@ function Root() {
     <>
       {screen === 'home' && <HomePage onOpen={go} />}
       {screen === 'invoices' && <InvoicePortalPage onHome={() => go('home')} />}
+      {/* Nút gạt của admin chỉ ẩn / hiện card trên trang chủ: card đang ẩn vẫn mở được bằng địa chỉ. */}
       {screen === 'invoiceSync' && <InvoicePortalPage key="sync" onHome={() => go('home')} sync />}
+      {screen === 'labor' && <LaborPage onHome={() => go('home')} />}
       {statementMounted && (
         <div hidden={screen !== 'statement'}>
           <App onHome={() => go('home')} />

@@ -2,11 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownToLine, CheckCircle2, Copy, FileDown, X } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import type { InvoiceView } from './InvoiceDetailModal';
+import { SHOW_KEY } from './PortalSyncBar';
 
 /**
  * THỬ NGHIỆM — Tải PDF hóa đơn gốc hàng loạt qua tiện ích extension-sync.
  * Lấy link + mã tra cứu đã bóc tách từ XML → tiện ích mở trang tra cứu của nhà cung cấp (cửa sổ thu nhỏ),
- * dùng chính trang đó lấy PDF → gửi về đây → máy chủ gộp 1 file .zip. Kế hoạch: PLAN_TAI_PDF_GOC.md.
+ * dùng chính trang đó lấy PDF → gửi về đây → máy chủ gộp 1 file .zip. Kế hoạch: docs/PLAN_TAI_PDF_GOC.md.
  */
 type Provider = 'misa' | 'minvoice';
 type Status = 'wait' | 'ok' | 'err' | 'nocode' | 'unsupported';
@@ -124,7 +125,8 @@ export function PdfBatchPanel({ invoices, onClose, autoStart = false }: { invoic
     const two = (n: number) => String(n).padStart(2, '0');
     const runFolder = `${folder}_tai-${two(now.getDate())}-${two(now.getMonth() + 1)}-${now.getFullYear()}_${two(now.getHours())}h${two(now.getMinutes())}`;
     setSavedFolder(`HoaDon_PDF_goc/${runFolder}`);
-    window.postMessage({ __soSachSyncCmd: 'pdfStart', groups, folder: runFolder }, location.origin);
+    const show = (() => { try { return localStorage.getItem(SHOW_KEY) === '1'; } catch { return false; } })(); // cùng lựa chọn Thu nhỏ / Phóng to
+    window.postMessage({ __soSachSyncCmd: 'pdfStart', groups, folder: runFolder, show }, location.origin);
   };
   // Tự động: đồng bộ xong mở bảng này là tự bắt đầu tải (1 lần).
   const autoStarted = useRef(false);
@@ -202,7 +204,7 @@ export function PdfBatchPanel({ invoices, onClose, autoStart = false }: { invoic
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-slate-900/40 p-4">
-      <div className="card w-full max-w-6xl space-y-4">
+      <div className="card w-full max-w-[1700px] space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="flex items-center gap-2 text-xl font-bold">
             {started && !running && done > 0 && <CheckCircle2 className="text-green-600" size={24} />}

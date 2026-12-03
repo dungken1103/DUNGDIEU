@@ -151,6 +151,23 @@ function prepareSuggest(transactions: Transaction[], company: Company, ownNames:
         return distinct.size === 1 && found[0] ? found[0] : '';
       })();
 
+      // Tên TK đối ứng (cột của sao kê, nếu có) — tên do ngân hàng ghi, tin hơn tên đoán trong diễn giải:
+      // (1) đối chiếu danh mục KH + NCC (tiền vào: KH trước; tiền ra: NCC trước); (2) chưa ra → tên trong sổ bán / mua.
+      // Không ra mã → các bước cũ bên dưới (diễn giải, số tiền, quy tắc) y nguyên.
+      const counterName = (transaction.counterName || '').trim();
+      const counterCatalog = (() => {
+        if (!counterName) return null;
+        const status = matchObject(counterName, direction, index).status;
+        if (status === 'NONE' && !company.preferredCodes?.[nameKey(counterName)]) return null;
+        const result = codeFor(counterName);
+        return 'candidates' in result || !result.inCatalog ? null : result.code;
+      })();
+      const counterLedger = (() => {
+        if (!counterName || counterCatalog) return null;
+        const found = matchLedger({ ...transaction, description: counterName }, company, ownNames);
+        return found && !found.ambiguous && found.via !== 'AMOUNT' ? found : null;
+      })();
+
       // Quy tắc "mã đối tượng lấy từ danh sách nhân viên": người chuyển là nhân viên → mã nhân viên, thắng mọi cách ghép khác.
       const employee = rule?.objectSource === 'EMPLOYEE' ? findEmployee(extractAllNames(transaction.description, ownNames), index) : null;
       if (employee) {
@@ -167,6 +184,17 @@ function prepareSuggest(transactions: Transaction[], company: Company, ownNames:
         next.objectStatus = 'NONE';
         next.exportName = undefined;
         next.ledgerRef = `Không có nhân viên trùng tên người chuyển (quy tắc "${rule.keyword}") — để trống đối tượng`;
+      } else if (counterCatalog) {
+        next.objectName = counterName;
+        next.objectCode = counterCatalog;
+        next.objectStatus = 'MATCHED';
+        next.candidates = [];
+        next.exportName = undefined;
+        next.ledgerRef = `Theo tên TK đối ứng: ${counterName}`;
+      } else if (counterLedger) {
+        next.exportName = counterLedger.name;
+        assignByName(counterLedger.name, 'LEDGER');
+        next.ledgerRef = `Theo tên TK đối ứng: ${counterName} → ${describeLedgerMatch(counterLedger, direction === 'IN')}`;
       } else if (incomingMatch) {
         assignByName(incomingMatch.name, 'LEDGER');
       } else if (ledgerUniqueCode) {
@@ -224,7 +252,10 @@ function prepareSuggest(transactions: Transaction[], company: Company, ownNames:
     // Chi từ ngân hàng cho nhân viên: đối tượng đã chọn trùng tên một nhân viên (kể cả khi danh mục NCC cũng có người cùng tên),
     // hoặc chưa có đối tượng mà diễn giải có tên đúng một nhân viên → dùng mã nhân viên.
     if (direction === 'OUT' && !next.manual.object && !isEmployeeCode(next.objectCode, index)) {
-      const names = next.objectCode ? [next.objectName, next.exportName || ''].filter(Boolean) : extractAllNames(transaction.description, ownNames);
+      // Chưa có đối tượng: xét cả tên TK đối ứng (vd rút tiền về quỹ cho người có tên trong danh sách nhân viên).
+      const names = next.objectCode
+        ? [next.objectName, next.exportName || ''].filter(Boolean)
+        : [...(transaction.counterName ? [transaction.counterName] : []), ...extractAllNames(transaction.description, ownNames)];
       const employee = findEmployee(names, index);
       if (employee) {
         next.exportName = undefined;

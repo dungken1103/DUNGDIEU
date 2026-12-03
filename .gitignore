@@ -22,3 +22,6 @@ Thumbs.db
 # Log
 *.log
 npm-debug.log*
+
+# Gói tiện ích do npm run pack-extensions tạo từ thư mục ngoài repo
+public/extensions/

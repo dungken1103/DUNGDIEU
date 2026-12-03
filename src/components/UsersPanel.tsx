@@ -97,7 +97,7 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true">
-      <section className="card max-h-[90vh] w-full max-w-6xl overflow-y-auto">
+      <section className="card panel-modal">
         <div className="section-heading">
           <div>
             <p className="eyebrow">QUẢN TRỊ</p>
@@ -106,8 +106,8 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
               Tài khoản tự đăng ký phải được duyệt mới dùng được. Khóa, đặt lại mật khẩu hoặc buộc đăng xuất sẽ đăng xuất người đó khỏi mọi thiết bị ngay.
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            <button className="button button-primary" onClick={() => setCreating(!creating)} type="button"><UserPlus size={14} /> Tạo tài khoản</button>
+          <div className="flex flex-none items-center gap-2">
+            <button className="button button-primary whitespace-nowrap" onClick={() => setCreating(!creating)} type="button"><UserPlus size={14} /> Tạo tài khoản</button>
             <button className="icon-button" onClick={onClose} aria-label="Đóng" type="button"><X size={18} /></button>
           </div>
         </div>
@@ -136,9 +136,9 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
         )}
         <ExcelFilterStatus state={excel} shown={shownUsers.length} total={searchedUsers.length} />
         <div className="table-scroll mt-4">
-          <table className="transaction-table">
+          <table className="transaction-table users-table">
             <thead>
-              <tr><th>Email</th><th>Họ tên</th><th>Đăng nhập bằng</th><th>Quyền</th><th>Trạng thái</th><th>Đang đăng nhập</th><th>Lần đăng nhập cuối</th><th /></tr>
+              <tr><th>Email</th><th>Họ tên</th><th>Đăng nhập bằng</th><th>Quyền</th><th>Trạng thái</th><th title="Số thiết bị đang đăng nhập">Thiết bị</th><th>Đăng nhập cuối</th><th /></tr>
               <tr>
                 {['email', 'name', 'method', 'role', 'status', 'sessions', 'lastLogin', ''].map((name, index) => (
                   <ExcelFilterCell key={index} name={name || undefined} rows={searchedUsers} state={excel} />
@@ -169,7 +169,7 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
                     </td>
                     <td><span className={`badge ${statusClass}`}>{statusLabel}</span></td>
                     <td className="text-xs">{user.activeSessions ? `${user.activeSessions} thiết bị` : '—'}</td>
-                    <td className="whitespace-nowrap text-xs">{user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString('vi-VN') : '—'}</td>
+                    <td className="text-xs">{user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString('vi-VN') : '—'}</td>
                     <td className="whitespace-nowrap">
                       {editing ? (
                         <div className="flex items-center gap-1">

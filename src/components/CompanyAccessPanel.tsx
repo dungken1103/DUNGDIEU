@@ -64,7 +64,9 @@ export function CompanyAccessPanel({ onClose }: { onClose: () => void }) {
       const { data } = await api.put<AccessUser[]>(`/auth/access/${user.id}`, { companyIds: selectedOf(user) });
       setUsers(data);
       setDrafts(({ [user.id]: _saved, ...rest }) => rest);
-      setNotice(`Đã lưu: ${user.name || user.email} được phân ${selectedOf(user).length} công ty.`);
+      // Đếm theo dữ liệu máy chủ trả về (đã lưu thật), không theo lựa chọn trên màn hình.
+      const savedCount = data.find((item) => item.id === user.id)?.companyIds.length ?? 0;
+      setNotice(`Đã lưu: ${user.name || user.email} được phân ${savedCount} công ty.`);
     } catch (requestError) {
       setError(await errorMessage(requestError, 'Không lưu được phân quyền.'));
     } finally {
@@ -76,7 +78,7 @@ export function CompanyAccessPanel({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true">
-      <section className="card max-h-[90vh] w-full max-w-6xl overflow-y-auto">
+      <section className="card panel-modal">
         <div className="section-heading">
           <div>
             <p className="eyebrow">QUẢN TRỊ</p>
@@ -97,7 +99,9 @@ export function CompanyAccessPanel({ onClose }: { onClose: () => void }) {
           <ExcelFilterStatus state={excel} shown={shown.length} total={searched.length} />
         </div>
 
-        <div className="table-scroll mt-4 pb-72">
+        <div className="table-scroll mt-4">
+          {/* Chừa chỗ cho danh sách chọn công ty của các dòng cuối. */}
+          <div className="pb-72">
           <table className="transaction-table">
             <thead>
               <tr><th>Họ tên</th><th>Email</th><th>Quyền</th><th>Trạng thái</th><th className="min-w-[28rem]">Công ty được phân</th><th>Số công ty</th><th /></tr>
@@ -141,6 +145,7 @@ export function CompanyAccessPanel({ onClose }: { onClose: () => void }) {
               {!shown.length && <tr><td className="empty-table" colSpan={7}>Không có tài khoản nào.</td></tr>}
             </tbody>
           </table>
+          </div>
         </div>
       </section>
     </div>

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { KeyRound, RefreshCw, Square } from 'lucide-react';
 import { PasswordInput } from './PasswordInput';
 import { useAuth } from '../lib/auth';
+import { ExtensionInstall } from './ExtensionInstall';
+import { DateInput } from './DateInput';
 
 type Kind = 'purchase' | 'sold';
 type Mode = Kind | 'both';
@@ -10,9 +12,12 @@ export interface SyncedList { kind: Kind; rows: Record<string, unknown>[]; xmls:
 type SyncEvent = { type: string; text?: string; rows?: Record<string, unknown>[]; xmls?: SyncedXml[]; failed?: string[] };
 
 const USER_KEY = 'soSach.hddtUser';
+export const SHOW_KEY = 'soSach.showPortalWindow';
 const pad = (n: number) => String(n).padStart(2, '0');
 const isoDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const dmy = (iso: string) => iso.split('-').reverse().join('/');
+/** 2026-01-31 → "ngày 31 tháng 1 năm 2026" (không phụ thuộc ngôn ngữ máy). */
+const longDate = (iso: string) => { const [y, m, d] = iso.split('-').map(Number); return `ngày ${d} tháng ${m} năm ${y}`; };
 /** Chép chữ: web chạy http://IP (không phải https) thì không có navigator.clipboard → dùng cách cũ. */
 function copyText(text: string) {
   if (navigator.clipboard && window.isSecureContext) { void navigator.clipboard.writeText(text); return; }
@@ -57,9 +62,13 @@ const readUser = () => { try { return localStorage.getItem(USER_KEY) || ''; } ca
  * Web gửi lệnh qua window.postMessage → bridge.js của tiện ích → tiện ích tự đăng nhập cổng (tự điền captcha), tra cứu,
  * gửi danh sách về. Mật khẩu KHÔNG lưu: gõ mỗi lần, chuyển cho tiện ích rồi xóa khỏi ô.
  */
-export function PortalSyncBar({ onSynced }: { onSynced: (lists: SyncedList[]) => Promise<void> }) {
+export function PortalSyncBar({ onSynced, onStart }: { onSynced: (lists: SyncedList[], range: string) => Promise<void>; onStart?: () => void }) {
   const now = new Date();
   const [mode, setMode] = useState<Mode>('purchase');
+  // Cửa sổ cổng thuế: thu nhỏ chạy ngầm (mặc định) hay nổi lên để xem thao tác — nhớ theo máy.
+  const [showWindow, setShowWindow] = useState(() => { try { return localStorage.getItem(SHOW_KEY) === '1'; } catch { return false; } });
+  const [optionsOpen, setOptionsOpen] = useState(false); // lựa chọn ẩn: bấm vào ô "Đã bật extension" mới hiện
+  const changeShow = (value: boolean) => { setShowWindow(value); try { localStorage.setItem(SHOW_KEY, value ? '1' : '0'); } catch { /* bỏ qua */ } };
   const [username, setUsername] = useState(readUser);
   const [password, setPassword] = useState('');
   const [from, setFrom] = useState(isoDate(new Date(now.getFullYear(), now.getMonth(), 1)));
@@ -132,7 +141,7 @@ export function PortalSyncBar({ onSynced }: { onSynced: (lists: SyncedList[]) =>
       else reject(new Error(event.text || 'Đồng bộ không thành công.'));
     };
     waiter.current = finish;
-    window.postMessage({ __soSachSyncCmd: 'start', username: username.trim(), password: pass, from: dmy(from), to: dmy(to), kind }, location.origin);
+    window.postMessage({ __soSachSyncCmd: 'start', username: username.trim(), password: pass, from: dmy(from), to: dmy(to), kind, show: showWindow }, location.origin);
   });
 
   const start = async () => {
@@ -143,6 +152,7 @@ export function PortalSyncBar({ onSynced }: { onSynced: (lists: SyncedList[]) =>
     const pass = password;
     setPassword(''); // không giữ mật khẩu trên trang
     setRunning(true);
+    onStart?.(); // xoá kết quả lượt trước ngay → không nhầm bảng cũ là kết quả lượt mới
     setStartedAt(Date.now());
     setLog([]);
     setDiagnostic('');
@@ -164,7 +174,7 @@ export function PortalSyncBar({ onSynced }: { onSynced: (lists: SyncedList[]) =>
         ...failed.slice(0, 10).map((text) => ({ text: `Không tải được XML: ${text}`, tone: 'err' as const }))]);
       setProgress({ pct: 0.99, label: 'Đang bóc tách hóa đơn…' });
       setLastSync(new Date());
-      await onSynced(lists);
+      await onSynced(lists, `${dmy(from)} – ${dmy(to)}`);
       setProgress({ pct: 1, label: `Xong: ${total} hóa đơn${failed.length ? `, ${failed.length} hóa đơn chưa tải được` : ''}.` });
     } catch (error) {
       setLog((list) => [...list, { text: error instanceof Error ? error.message : String(error), tone: 'err' }]);
@@ -192,12 +202,28 @@ export function PortalSyncBar({ onSynced }: { onSynced: (lists: SyncedList[]) =>
         <div className="flex rounded-full border border-slate-200 p-1">
           {kindButton('purchase', 'Mua vào')}{kindButton('sold', 'Bán ra')}{kindButton('both', 'Cả hai')}
         </div>
-        <span className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-base ${extension ? 'bg-green-50 text-green-800' : 'bg-slate-100 text-slate-600'}`}
-          title={extension ? `Tiện ích đồng bộ phiên bản ${extension}` : 'Cài thư mục extension-sync: chrome://extensions → Chế độ nhà phát triển → Tải tiện ích đã giải nén'}>
+        {/* Ô trạng thái tiện ích: trông như nhãn thường; BẤM vào mới hiện lựa chọn ẩn (người dùng không biết là đổi được). */}
+        <span role="button" tabIndex={-1} onClick={() => setOptionsOpen((o) => !o)}
+          className={`inline-flex cursor-default select-none items-center gap-2 rounded-lg px-4 py-2.5 text-base ${extension ? 'bg-green-50 text-green-800' : 'bg-slate-100 text-slate-600'}`}>
           <span className={`h-2.5 w-2.5 rounded-full ${extension ? 'bg-green-500' : 'bg-slate-400'}`} />
           {extension ? `Đã bật extension ${extension}` : 'Chưa bật extension'}
         </span>
+        {optionsOpen && (
+          <div className="flex rounded-full border border-slate-200 p-1">
+            <button type="button" disabled={running} onClick={() => changeShow(false)}
+              className={`rounded-full px-4 py-2.5 text-base font-semibold transition ${!showWindow ? 'bg-slate-200 text-slate-800' : 'text-slate-600 hover:bg-slate-100'}`}>Thu nhỏ (chạy ngầm)</button>
+            <button type="button" disabled={running} onClick={() => changeShow(true)}
+              className={`rounded-full px-4 py-2.5 text-base font-semibold transition ${showWindow ? 'bg-slate-200 text-slate-800' : 'text-slate-600 hover:bg-slate-100'}`}>Phóng to (xem thao tác)</button>
+          </div>
+        )}
       </div>
+      {/* Tải + tự cài tiện ích đồng bộ (mở sẵn khi máy này chưa cài). */}
+      <details className="rounded-lg border border-slate-200 p-3" open={!extension}>
+        <summary className="cursor-pointer text-base font-semibold text-slate-700">{extension ? 'Tải lại / cập nhật tiện ích đồng bộ' : 'Cài tiện ích đồng bộ (bắt buộc, làm 1 lần trên mỗi máy)'}</summary>
+        <div className="mt-3">
+          <ExtensionInstall file="so-sach-dong-bo.zip" name="đồng bộ" note="Đã cài tiện ích đồng bộ thì có thể tắt tiện ích “Sổ Sách – Tải hóa đơn điện tử” bản gốc (bản đồng bộ đã có tự điền captcha + nút tải hóa đơn)." />
+        </div>
+      </details>
 
       <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_1fr_auto_auto_auto]">
         <label className="block">
@@ -210,11 +236,11 @@ export function PortalSyncBar({ onSynced }: { onSynced: (lists: SyncedList[]) =>
         </label>
         <label className="block">
           <span className="mb-1 block text-sm font-medium text-slate-600">Ngày lập từ</span>
-          <input className="text-input h-12 text-base" type="date" value={from} disabled={running} onChange={(e) => setFrom(e.target.value)} />
+          <DateInput className="text-input h-12 w-44 text-base" value={from} disabled={running} onChange={setFrom} />
         </label>
         <label className="block">
           <span className="mb-1 block text-sm font-medium text-slate-600">đến</span>
-          <input className="text-input h-12 text-base" type="date" value={to} disabled={running} onChange={(e) => setTo(e.target.value)} />
+          <DateInput className="text-input h-12 w-44 text-base" value={to} disabled={running} onChange={setTo} />
         </label>
         <div className="flex items-end gap-2">
           {running ? (
@@ -225,6 +251,13 @@ export function PortalSyncBar({ onSynced }: { onSynced: (lists: SyncedList[]) =>
         </div>
       </div>
 
+      {/* Ghi rõ ngày bằng chữ để kiểm tra lại trước khi đồng bộ. */}
+      {from && to && (
+        <div className={`text-base ${from > to ? 'text-red-700' : 'text-slate-700'}`}>
+          Sẽ lấy hóa đơn lập từ <b>{longDate(from)}</b> đến <b>{longDate(to)}</b> <span className="text-slate-500">({dmy(from)} – {dmy(to)}, ngày/tháng/năm)</span>
+          {from > to && ' — ngày bắt đầu đang sau ngày kết thúc'}
+        </div>
+      )}
       {(running || progress.pct > 0) && (
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-3 text-base">
@@ -234,7 +267,7 @@ export function PortalSyncBar({ onSynced }: { onSynced: (lists: SyncedList[]) =>
           <div className="h-3 overflow-hidden rounded-full bg-slate-200">
             <div className={`h-full rounded-full transition-all duration-500 ${errorLine && !running ? 'bg-red-500' : 'bg-teal-600'}`} style={{ width: `${Math.round(progress.pct * 100)}%` }} />
           </div>
-          {running && <div className="text-sm text-slate-500">Đang chạy ngầm (cửa sổ cổng thuế thu nhỏ dưới thanh tác vụ, tự đóng khi xong) — đừng đóng nó.</div>}
+          {running && <div className="text-sm text-slate-500">{showWindow ? 'Cửa sổ cổng thuế đang mở (tự đóng khi xong) — đừng bấm gì trong đó, đừng đóng nó.' : 'Đang chạy ngầm (cửa sổ cổng thuế thu nhỏ dưới thanh tác vụ, tự đóng khi xong) — đừng đóng nó.'}</div>}
           {!running && lastSync && !errorLine && <div className="text-sm text-slate-500">Đồng bộ lúc: <b>{lastSync.toLocaleTimeString('vi-VN')}</b></div>}
         </div>
       )}
