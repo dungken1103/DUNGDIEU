@@ -1,5 +1,13 @@
-import { Fragment, useCallback, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PurchaseVoucherPanel } from './PurchaseVoucherPanel';
+import { SalesVoucherPanel } from './SalesVoucherPanel';
+import { InvoiceCompanyBar } from './InvoiceCompanyBar';
+import { InvoiceSessionBar } from './InvoiceSessionBar';
+import { useAuth } from '../lib/auth';
+import {
+  type InvoiceSessionInfo, type SessionResult, appendToInvoiceSession, deleteInvoiceSession, dropInvoiceSessionMonth,
+  getInvoiceSessionKeepDays, openInvoiceSession, setInvoiceSessionKeepDays,
+} from '../lib/invoiceSessions';
 import { ArrowDownToLine, Eye, FileArchive, LayoutGrid, ReceiptText, UploadCloud, X } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
 import { formatMoney, matchesSearch } from '../lib/text';
@@ -30,6 +38,17 @@ const STATUS_LABELS: Record<number, string> = {
   1: 'Mới', 2: 'Thay thế', 3: 'Điều chỉnh', 4: 'Đã bị thay thế', 5: 'Đã bị điều chỉnh', 6: 'Đã bị hủy',
 };
 
+/** Công ty + năm của phiên hóa đơn đang chọn, nhớ trên trình duyệt này. */
+const SESSION_KEY = 'soSach.invoiceSession';
+const rememberedSession = (): { companyId: string; year: number } => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SESSION_KEY) || '{}') as { companyId?: string; year?: number };
+    return { companyId: saved.companyId || '', year: Number(saved.year) || new Date().getFullYear() };
+  } catch {
+    return { companyId: '', year: new Date().getFullYear() };
+  }
+};
+
 /** Tải file từ API bằng GET (bảng kê Excel, gói XML). */
 async function downloadGet(url: string, fileName: string) {
   const response = await api.get(url, { responseType: 'blob' });
@@ -57,6 +76,21 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
   const [selected, setSelected] = useState<PortalInvoice | null>(null);
   const [pdfOpen, setPdfOpen] = useState(false);
   const [voucherOpen, setVoucherOpen] = useState(false);
+  const [voucherTab, setVoucherTab] = useState<'results' | 'purchase' | 'sold'>('results');
+  const [companyId, setCompanyId] = useState(''); // công ty của lô hóa đơn đang xem → lấy mã KH / NCC khi xuất chứng từ
+  const { isAdmin } = useAuth();
+  // Phiên hóa đơn gom nhiều tháng (một công ty + một năm). Chưa chọn công ty → chạy như cũ, không lưu.
+  const [sessionCompany, setSessionCompany] = useState('');
+  const [sessionYear, setSessionYear] = useState(() => new Date().getFullYear());
+  const [session, setSession] = useState<InvoiceSessionInfo | null>(null);
+  const [keepDays, setKeepDays] = useState(5);
+  // Hóa đơn của lượt đồng bộ vừa xong: tự tải PDF gốc chỉ cho lượt này, không tải lại các tháng trước của phiên.
+  const [pdfInvoices, setPdfInvoices] = useState<PortalInvoice[] | null>(null);
+  // Đồng bộ xong có hóa đơn mua vào → mở sẵn bảng Tổng hợp / Chi tiết / ASP / AMIS / SME để xem và sửa trước khi tải.
+  const voucherJobId = job?.id;
+  const hasInvoices = !!job?.invoices.length;
+  useEffect(() => { if (sync && voucherJobId && hasInvoices) { setVoucherOpen(true); setVoucherTab('results'); } }, [sync, voucherJobId, hasInvoices]);
+  const voucherCompany = sessionCompany || companyId;
   const [pdfAuto, setPdfAuto] = useState(false); // đồng bộ xong → tự mở bảng PDF và tự tải
   const [query, setQuery] = useState('');
   const invoiceValues = useCallback((invoice: PortalInvoice): Record<string, unknown> => ({
@@ -94,11 +128,101 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
   // File đã đưa vào từng ô: ô trái = hóa đơn mua vào, ô phải = hóa đơn bán ra.
   const [files, setFiles] = useState<Record<Kind, File[]>>({ purchase: [], sold: [] });
 
+  /** Kết quả phiên → bảng chung của cả phiên. */
+  const applySession = (result: SessionResult<PortalJob>) => {
+    setSession(result.session);
+    setJob(result.job);
+  };
+
+  // Lần mở phiên mới nhất: đổi công ty / năm liên tiếp thì bỏ qua kết quả về muộn của lần trước
+  // (máy chủ đã bỏ lượt cũ khỏi bộ nhớ → giữ lại sẽ tải không được).
+  const openSeq = useRef(0);
+
+  /** Chọn công ty / năm → mở phiên (chưa có thì bảng trống, lượt đầu tiên sẽ tạo phiên). */
+  const chooseSession = async (nextCompany: string, nextYear: number) => {
+    const seq = ++openSeq.current;
+    setSessionCompany(nextCompany);
+    setSessionYear(nextYear);
+    setError('');
+    try { localStorage.setItem(SESSION_KEY, JSON.stringify({ companyId: nextCompany, year: nextYear })); } catch { /* bỏ qua */ }
+    if (!nextCompany) {
+      setSession(null);
+      setJob(null);
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await openInvoiceSession<PortalJob>(nextCompany, nextYear);
+      if (seq === openSeq.current) applySession(result);
+    } catch (requestError) {
+      if (seq !== openSeq.current) return;
+      setSession(null);
+      setJob(null);
+      setError(await errorMessage(requestError, 'Không mở được phiên hóa đơn.'));
+    } finally {
+      if (seq === openSeq.current) setBusy(false);
+    }
+  };
+
+  /** Lượt vừa đọc: có phiên → gộp vào phiên và hiện bảng chung; không → hiện lượt như cũ. */
+  const showRead = async (read: PortalJob) => {
+    if (!sessionCompany) {
+      setJob(read);
+      return read;
+    }
+    const result = await appendToInvoiceSession<PortalJob>(sessionCompany, sessionYear, read.id);
+    applySession(result);
+    return read;
+  };
+
+  useEffect(() => {
+    getInvoiceSessionKeepDays().then(setKeepDays).catch(() => undefined);
+    const saved = rememberedSession();
+    if (saved.companyId) void chooseSession(saved.companyId, saved.year);
+    else setSessionYear(saved.year);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const dropMonth = async (month: number) => {
+    if (!session) return;
+    setBusy(true);
+    try {
+      applySession(await dropInvoiceSessionMonth<PortalJob>(session.id, month));
+    } catch (requestError) {
+      setError(await errorMessage(requestError, 'Không bỏ được hóa đơn của tháng này.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeSession = async () => {
+    if (!session) return;
+    setBusy(true);
+    try {
+      await deleteInvoiceSession(session.id);
+      setSession(null);
+      setJob(null);
+    } catch (requestError) {
+      setError(await errorMessage(requestError, 'Không xóa được phiên hóa đơn.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveKeepDays = async (days: number) => {
+    try {
+      setKeepDays(await setInvoiceSessionKeepDays(days));
+      if (sessionCompany) await chooseSession(sessionCompany, sessionYear); // cập nhật ngày hết hạn
+    } catch (requestError) {
+      setError(await errorMessage(requestError, 'Không lưu được số ngày tự xóa phiên.'));
+    }
+  };
+
   /** Đọc lại toàn bộ file của cả 2 ô → 1 kết quả (2 sheet Mua vào / Bán ra). */
   const upload = async (next: Record<Kind, File[]>) => {
     setFiles(next);
     if (!next.purchase.length && !next.sold.length) {
-      setJob(null);
+      // Có phiên: gỡ hết file không xóa hóa đơn đã gộp (chỉ Bỏ tháng / Xóa phiên mới xóa).
+      if (!sessionCompany) setJob(null);
       return;
     }
     setBusy(true);
@@ -107,7 +231,7 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
       const form = new FormData();
       next.purchase.forEach((file) => form.append('purchase', file));
       next.sold.forEach((file) => form.append('sold', file));
-      setJob((await api.post<PortalJob>('/tax-portal/import', form)).data);
+      await showRead((await api.post<PortalJob>('/tax-portal/import', form)).data);
     } catch (requestError) {
       setError(await errorMessage(requestError, 'Không đọc được file hóa đơn.'));
     } finally {
@@ -133,7 +257,7 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
     try {
       const form = new FormData();
       for (const list of lists) {
-        const data = { source: 'so-sach-extension', items: list.rows.map((row) => ({ kind: list.kind, row })) };
+        const data = { source: 'so-sach-extension', items: list.rows.map((row) => ({ kind: list.kind, row, detail: list.details?.[`${row.nbmst}|${row.khhdon}|${row.shdon}`] })) };
         form.append(list.kind, new File([JSON.stringify(data)], `dong_bo_${list.kind}.json`, { type: 'application/json' }));
         // File XML từng hóa đơn → máy chủ bóc tách y như khi kéo file .zip / .xml vào thẻ Hóa đơn điện tử.
         for (const xml of list.xmls) {
@@ -141,10 +265,9 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
           form.append(list.kind, new File([bytes], xml.name, { type: /\.zip$/i.test(xml.name) ? 'application/zip' : 'application/xml' }));
         }
       }
-      const synced = (await api.post<PortalJob>('/tax-portal/import', form)).data;
-      setJob(synced);
-      // Tự động tải luôn PDF gốc (nếu có hóa đơn có mã tra cứu).
-      if (synced.invoices.some((invoice) => invoice.extra?.lookupCode)) { setPdfAuto(true); setPdfOpen(true); }
+      const synced = await showRead((await api.post<PortalJob>('/tax-portal/import', form)).data);
+      // Tự động tải luôn PDF gốc (nếu có hóa đơn có mã tra cứu) — chỉ hóa đơn của lượt vừa đồng bộ.
+      if (synced.invoices.some((invoice) => invoice.extra?.lookupCode)) { setPdfInvoices(synced.invoices); setPdfAuto(true); setPdfOpen(true); }
     } catch (requestError) {
       setError(await errorMessage(requestError, 'Không đọc được danh sách hóa đơn vừa đồng bộ.'));
     } finally {
@@ -178,9 +301,22 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
       </header>
 
       <div className="page-wide space-y-5 pt-6">
+        <InvoiceSessionBar
+          companyId={sessionCompany}
+          year={sessionYear}
+          session={session}
+          keepDays={keepDays}
+          isAdmin={isAdmin}
+          busy={busy}
+          dropHint={sync ? undefined : 'Gỡ file khỏi ô kéo thả không xóa hóa đơn đã gộp — dùng "Bỏ" tháng hoặc "Xóa phiên".'}
+          onChange={(nextCompany, nextYear) => void chooseSession(nextCompany, nextYear)}
+          onDropMonth={(month) => void dropMonth(month)}
+          onDelete={() => void removeSession()}
+          onKeepDays={(days) => void saveKeepDays(days)}
+        />
         {sync && (
           <>
-            <PortalSyncBar onSynced={importSynced} onStart={() => { setJob(null); setSyncedRange(''); setError(''); setPdfOpen(false); }} />
+            <PortalSyncBar onSynced={importSynced} onStart={() => { if (!sessionCompany) setJob(null); setSyncedRange(''); setError(''); setPdfOpen(false); }} />
             {busy && <div className="flex items-center justify-center gap-2 text-sm text-slate-600"><span className="spinner spinner-dark" /> Đang đọc hóa đơn…</div>}
             {error && <div className="error-banner" role="alert">{error}</div>}
           </>
@@ -214,6 +350,8 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
         </section>
         </>)}
 
+        {sync && !sessionCompany && job && job.invoices.length > 0 && <InvoiceCompanyBar invoices={job.invoices} value={companyId} onChange={setCompanyId} />}
+
         {/* ---- Kết quả ---- */}
         {job && job.invoices.length > 0 && (
           <section className="card overflow-hidden p-0">
@@ -229,14 +367,20 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
+                <button className="button button-primary" title="Mỗi hóa đơn 1 dòng, mua và bán chung" onClick={() => void downloadGet(`/tax-portal/sync/${job.id}/overview?sheet=summary`, 'Tong_hop_hoa_don.xlsx').catch(async (e) => setError(await errorMessage(e, 'Không tải được bảng tổng hợp.')))} type="button">
+                  <ArrowDownToLine size={15} /> Tải Tổng hợp
+                </button>
+                <button className="button button-primary" title="Mỗi dòng hàng 1 dòng, mua và bán chung" onClick={() => void downloadGet(`/tax-portal/sync/${job.id}/overview?sheet=detail`, 'Chi_tiet_hoa_don.xlsx').catch(async (e) => setError(await errorMessage(e, 'Không tải được bảng chi tiết.')))} type="button">
+                  <ArrowDownToLine size={15} /> Tải Chi tiết
+                </button>
                 {(['purchase', 'sold'] as const).filter((kind) => summary[kind].count > 0).map((kind) => (
                   <button key={kind} className="button button-primary" title="49 cột theo mẫu mua_chi_tiet / ban_chi_tiet: mỗi dòng hàng 1 dòng" onClick={() => void downloadGet(`/tax-portal/sync/${job.id}/detail/${kind}`, `${kind === 'purchase' ? 'mua' : 'ban'}_chi_tiet.xlsx`).catch(async (e) => setError(await errorMessage(e, 'Không tải được file chi tiết.')))} type="button">
                     <ArrowDownToLine size={15} /> Chi tiết {kind === 'purchase' ? 'mua vào' : 'bán ra'} (.xlsx)
                   </button>
                 ))}
-                {sync && summary.purchase.count > 0 && (
-                  <button className="button button-secondary" title="Xuất theo mẫu Mua hàng trong nước để nhập vào phần mềm ASP kế toán" onClick={() => setVoucherOpen(true)} type="button">
-                    <ArrowDownToLine size={15} /> Chứng từ mua hàng (mẫu ASP)
+                {sync && (summary.purchase.count > 0 || summary.sold.count > 0) && (
+                  <button className="button button-secondary" title="Xem, sửa và xuất chứng từ mua hàng (ASP / AMIS / SME) và bán hàng (AMIS)" onClick={() => setVoucherOpen((open) => !open)} type="button">
+                    <ArrowDownToLine size={15} /> Chứng từ mua / bán (sửa trước khi tải)
                   </button>
                 )}
                 {sync && (
@@ -251,8 +395,10 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
                 )}
               </div>
             </div>
-            {voucherOpen && <PurchaseVoucherPanel jobId={job.id} count={summary.purchase.count} onClose={() => setVoucherOpen(false)} />}
             {job.errors.length > 0 && <div className="warning-banner mx-5 mb-4">{job.errors.length} hóa đơn không lấy được chi tiết / XML: {job.errors.slice(0, 3).join(' · ')}{job.errors.length > 3 ? '…' : ''}</div>}
+            {(() => {
+              const results = (
+                <>
             <div className="px-5 pb-3">
               <SearchInput className="w-full sm:w-[28rem]" value={query} onChange={setQuery} placeholder="Tìm số HĐ, ký hiệu, MST, người bán / mua, tên hàng hóa, số tiền…" suggestFrom={searchSuggestions} count={shownInvoices.length} total={job.invoices.length} />
               <ExcelFilterStatus state={excel} shown={shownInvoices.length} total={searchedInvoices.length} />
@@ -295,12 +441,30 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
             </div>
             {shownInvoices.length > 1000 && <div className="table-footer">Hiện 1.000 hóa đơn đầu — gõ tìm để thu hẹp, hoặc tải Bảng kê Excel để xem đủ.</div>}
             {query.trim() && !shownInvoices.length && <div className="table-footer">Không có hóa đơn nào khớp "{query}".</div>}
+                </>
+              );
+              if (!voucherOpen) return results;
+              const tabs = [{ id: 'results' as const, label: 'Kết quả' }, ...(summary.purchase.count > 0 ? [{ id: 'purchase' as const, label: 'Mua vào' }] : []), ...(summary.sold.count > 0 ? [{ id: 'sold' as const, label: 'Bán ra' }] : [])];
+              return (
+                <>
+                  <div className="flex items-center justify-between gap-3 px-5 pb-3">
+                    <div className="tab-switch pill-tabs" role="tablist">
+                      {tabs.map((item) => <button key={item.id} role="tab" aria-selected={voucherTab === item.id} className={voucherTab === item.id ? 'tab-active' : ''} onClick={() => setVoucherTab(item.id)} type="button">{item.label}</button>)}
+                    </div>
+                    <button className="icon-button" onClick={() => setVoucherOpen(false)} aria-label="Đóng" type="button"><X size={18} /></button>
+                  </div>
+                  <div hidden={voucherTab !== 'results'}>{results}</div>
+                  {summary.purchase.count > 0 && <div hidden={voucherTab !== 'purchase'}><PurchaseVoucherPanel key={job.id} jobId={job.id} count={summary.purchase.count} companyId={voucherCompany} /></div>}
+                  {summary.sold.count > 0 && <div hidden={voucherTab !== 'sold'}><SalesVoucherPanel key={job.id} jobId={job.id} count={summary.sold.count} companyId={voucherCompany} /></div>}
+                </>
+              );
+            })()}
           </section>
         )}
         {job && !job.invoices.length && <div className="notice-banner">File không có hóa đơn nào.</div>}
       </div>
       {selected && <InvoiceDetailModal invoice={selected} onClose={() => setSelected(null)} />}
-      {pdfOpen && job && <PdfBatchPanel invoices={job.invoices} autoStart={pdfAuto} onClose={() => { setPdfOpen(false); setPdfAuto(false); }} />}
+      {pdfOpen && job && <PdfBatchPanel invoices={pdfAuto && pdfInvoices ? pdfInvoices : job.invoices} autoStart={pdfAuto} onClose={() => { setPdfOpen(false); setPdfAuto(false); setPdfInvoices(null); }} />}
     </main>
   );
 }

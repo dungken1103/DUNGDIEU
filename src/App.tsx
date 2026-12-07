@@ -11,7 +11,7 @@ import { CompanyPanel, type LedgerKind } from './components/CompanyPanel';
 import { ExportPanel, hasTemplate, type ExportFormat, type ExportKind } from './components/ExportPanel';
 import { ImagePreviewModal } from './components/ImagePreviewModal';
 import { InvoicePanel } from './components/InvoicePanel';
-import { KeysPanel } from './components/KeysPanel';
+import { KeysManagePanel, KeysSummary } from './components/KeysPanel';
 import { LedgerReportPanel } from './components/LedgerReportPanel';
 import { ReconciliationPanel } from './components/ReconciliationPanel';
 import { RulesEditor } from './components/RulesEditor';
@@ -104,6 +104,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   const [rulesOpen, setRulesOpen] = useState(false);
   const [usersOpen, setUsersOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
+  const [keysOpen, setKeysOpen] = useState(false);
   const [accessOpen, setAccessOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const { user, isAdmin, isStaff, logout } = useAuth();
@@ -762,6 +763,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
               onAccount={() => setAccountOpen(true)}
               onUsers={() => setUsersOpen(true)}
               onAudit={() => setAuditOpen(true)}
+              onKeys={() => setKeysOpen(true)}
               onLogout={() => void logout()}
             />
           </div>
@@ -799,7 +801,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
                 onSaveRules={(rules) => void saveRules(rules)}
                 lastEdit={companyLastEdit}
               />
-              <KeysPanel />
+              <KeysSummary />
             </>
           )}
 
@@ -1027,6 +1029,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
       <ImagePreviewModal file={preview?.file} page={preview?.page} onClose={() => setPreview(undefined)} />
       {usersOpen && isAdmin && <UsersPanel onClose={() => setUsersOpen(false)} />}
       {auditOpen && isAdmin && <AuditPanel onClose={() => setAuditOpen(false)} />}
+      {keysOpen && isAdmin && <KeysManagePanel onClose={() => setKeysOpen(false)} />}
       {accessOpen && isStaff && <CompanyAccessPanel onClose={() => { setAccessOpen(false); void refreshCompanies(); }} />}
       {accountOpen && <AccountPanel onClose={() => setAccountOpen(false)} />}
       {rulesOpen && company && (

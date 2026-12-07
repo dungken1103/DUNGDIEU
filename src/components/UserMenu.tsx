@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, KeyRound, LogOut, ScrollText, ShieldCheck, Users } from 'lucide-react';
+import { ChevronDown, KeyRound, KeySquare, LogOut, ScrollText, ShieldCheck, Users } from 'lucide-react';
 
 interface UserMenuProps {
   name: string;
@@ -11,11 +11,13 @@ interface UserMenuProps {
   onAccount: () => void;
   onUsers: () => void;
   onAudit: () => void;
+  /** Quản lý API key Gemini (chỉ admin). */
+  onKeys: () => void;
   onLogout: () => void;
 }
 
 /** Nút tài khoản ở góc phải header: gom Tài khoản / Người dùng / Nhật ký / Đăng xuất vào một menu. */
-export function UserMenu({ name, email, isAdmin, isStaff, onAccess, onAccount, onUsers, onAudit, onLogout }: UserMenuProps) {
+export function UserMenu({ name, email, isAdmin, isStaff, onAccess, onAccount, onUsers, onAudit, onKeys, onLogout }: UserMenuProps) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -58,6 +60,7 @@ export function UserMenu({ name, email, isAdmin, isStaff, onAccess, onAccount, o
               <div className="menu-label">Quản trị</div>
               {item(<ShieldCheck size={15} />, 'Phân quyền công ty', onAccess)}
               {isAdmin && item(<Users size={15} />, 'Người dùng', onUsers)}
+              {isAdmin && item(<KeySquare size={15} />, 'API key Gemini', onKeys)}
               {isAdmin && item(<ScrollText size={15} />, 'Nhật ký thao tác', onAudit)}
             </>
           )}

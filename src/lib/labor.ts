@@ -7,6 +7,8 @@ export interface LaborImage {
   name: string;
   blob: Blob;
   url: string;
+  /** Tên file Word chứa ảnh (ảnh đã xếp sẵn trước – sau trong Word thì được ghép theo thứ tự). */
+  source?: string;
 }
 
 /** Kết quả AI đọc một ảnh (khớp IdCardSide của backend). */
@@ -21,6 +23,10 @@ export interface CardSide {
   issueDate: string | null;
   issuer: string | null;
   uncertainFields: string[];
+  /** Họ tên không dấu trong dải máy đọc mặt sau. */
+  mrzName?: string | null;
+  /** Điều máy chủ tự kiểm tra thấy cần chú ý (số không qua kiểm tra dải máy đọc, tên khác dải máy đọc…). */
+  notes?: string[];
 }
 
 export type LaborField = 'fullName' | 'idNumber' | 'address' | 'dateOfBirth' | 'issuer' | 'issueDate';
@@ -38,8 +44,10 @@ export interface LaborPerson {
   imageIds: string[];
   /** Ô AI đọc không chắc (tô vàng tới khi sửa). */
   uncertain: LaborField[];
-  /** Thiếu mặt sau, thiếu số CCCD… */
+  /** Cần xử lý (thiếu mặt, số không qua kiểm tra, tên lệch dải máy đọc…): làm dòng vàng và vào tab "Cần xử lý". */
   warnings: string[];
+  /** Họ tên đang là tên không dấu lấy từ dải máy đọc mặt sau (chỉ nhắc nhẹ, không phải lỗi). */
+  accentless?: boolean;
 }
 
 const IMAGE_EXT = /\.(jpe?g|png|webp)$/i;
@@ -48,8 +56,8 @@ const mimeOf = (name: string) => MIME[name.split('.').pop()!.toLowerCase()] || '
 let seq = 0;
 const nextId = () => `img-${Date.now().toString(36)}-${(seq++).toString(36)}`;
 
-function makeImage(name: string, blob: Blob): LaborImage {
-  return { id: nextId(), name, blob, url: URL.createObjectURL(blob) };
+function makeImage(name: string, blob: Blob, source?: string): LaborImage {
+  return { id: nextId(), name, blob, url: URL.createObjectURL(blob), source };
 }
 
 /** Ảnh trong file Word theo đúng thứ tự xuất hiện trong văn bản (không theo tên image1, image10, image2…). */
@@ -75,7 +83,7 @@ async function imagesInDocx(zip: JSZip, fileName: string) {
   for (const [position, path] of [...ordered, ...rest].entries()) {
     if (!IMAGE_EXT.test(path)) continue;
     const data = await zip.file(path)!.async('blob');
-    images.push(makeImage(`${fileName} › ảnh ${position + 1}`, new Blob([data], { type: mimeOf(path) })));
+    images.push(makeImage(`${fileName} › ảnh ${position + 1}`, new Blob([data], { type: mimeOf(path) }), fileName));
   }
   return images;
 }
@@ -135,7 +143,7 @@ export function mergePeople(rows: LaborPerson[], sides: Map<string, CardSide>): 
     fields.idNumber && ![9, 12].includes(fields.idNumber.length) && 'Số CCCD không đủ 12 số',
     nameWarning(fields.fullName),
   ].filter((item): item is string => !!item);
-  return { id: rows[0].id, ...fields, imageIds, uncertain, warnings };
+  return { id: rows[0].id, ...fields, imageIds, uncertain, warnings, accentless: rows.some((row) => row.accentless && row.fullName.trim() === fields.fullName) };
 }
 
 // ---------- Kiểm tra họ tên đúng cấu tạo tiếng Việt (không tốn AI) ----------
@@ -169,6 +177,60 @@ function isVietnameseSyllable(syllable: string) {
 /** Các tiếng không đúng cấu tạo tiếng Việt trong họ tên (rỗng = ổn). */
 export const suspiciousSyllables = (name: string) => name.split(/[\s,.-]+/).filter(Boolean).filter((syllable) => !isVietnameseSyllable(syllable));
 
+// ---------- Gợi ý họ (không tốn AI) ----------
+// Bảng họ nằm trên máy chủ (admin quản lý, người dùng bấm "Giữ" thì tự thêm). Chưa tải được bảng → không gợi ý gì (null),
+// tránh coi mọi họ là "lạ". Họ là tiếng đầu của họ tên; AI hay đọc nhầm một chữ cái ("ĐINH" → "ĐÀNH").
+let surnameNames: string[] | null = null;
+let surnameKeys = new Set<string>();
+let surnamePlain = new Set<string>();
+/** Bỏ mọi dấu, đ → d, chữ thường. */
+const plain = (text: string) => text.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/gi, 'd').toLowerCase();
+
+/** Nạp bảng họ từ máy chủ (null = chưa tải được). */
+export function setSurnames(names: string[] | null) {
+  surnameNames = names && names.length ? [...new Set(names.map((name) => name.normalize('NFC')))] : null;
+  surnameKeys = new Set((surnameNames || []).map((name) => name.toLowerCase()));
+  surnamePlain = new Set((surnameNames || []).map(plain));
+}
+
+function distanceAtMostOne(a: string, b: string) {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i += 1;
+  if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1); // thay 1 chữ cái
+  return a.length > b.length ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1); // thêm / bớt 1 chữ cái
+}
+
+export interface SurnameHint {
+  /** Tiếng đầu AI đọc được (giữ nguyên chữ hoa / thường như trong ô). */
+  first: string;
+  /** Cho phép "Giữ họ này" (thêm vào bảng). Không cho khi chỉ khác một họ đã có ở dấu ("NGUYEN" so với "Nguyễn"). */
+  canKeep: boolean;
+  /** Họ trong bảng gần giống, tối đa 3. */
+  suggestions: string[];
+}
+
+/** Tiếng đầu của họ tên chưa có trong bảng họ → gợi ý; ngược lại (hoặc chưa tải bảng) null. Chỉ gợi ý, không tự sửa. */
+export function surnameHint(name: string): SurnameHint | null {
+  if (!surnameNames) return null;
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length < 2) return null;
+  const first = words[0].normalize('NFC');
+  if (surnameKeys.has(first.toLowerCase())) return null;
+  const key = plain(first);
+  const upper = first === first.toUpperCase();
+  const suggestions = surnameNames
+    .filter((surname) => plain(surname).length > 1 && distanceAtMostOne(key, plain(surname)))
+    // Giống hệt khi bỏ dấu (chỉ thiếu / sai dấu: "Lo" → "Lò") xếp trước, rồi tới lệch một chữ cái.
+    .sort((x, y) => Number(plain(y) === key) - Number(plain(x) === key))
+    .slice(0, 3)
+    .map((surname) => (upper ? surname.toUpperCase() : surname));
+  return { first, canKeep: !surnamePlain.has(key), suggestions };
+}
+/** Thay tiếng đầu (họ) của họ tên bằng họ được chọn. */
+export const withSurname = (name: string, surname: string) => [surname, ...name.trim().split(/\s+/).slice(1)].join(' ');
+
 const NAME_WARNING = 'Họ tên có tiếng không đúng chính tả';
 /** Cảnh báo cho họ tên (AI đọc sót / sai chữ), hoặc null nếu ổn. */
 export const nameWarning = (name: string) => {
@@ -181,8 +243,24 @@ export const withNameWarning = (warnings: string[], name: string) => {
   return [...warnings.filter((warning) => !warning.startsWith(NAME_WARNING)), ...(next ? [next] : [])];
 };
 
+/** Họ tên có dấu và họ tên không dấu của dải máy đọc cùng một người (dải máy đọc bị cắt khi tên dài nên chấp nhận phần đầu). */
+const sameNameNoAccent = (name: string, mrzName: string) => {
+  const [a, b] = [plain(name).replace(/[^a-z]/g, ''), plain(mrzName).replace(/[^a-z]/g, '')];
+  return !a || !b || a === b || (Math.min(a.length, b.length) >= 24 && (a.startsWith(b) || b.startsWith(a)));
+};
+
 /** Dòng chưa đủ thông tin: thiếu mặt, có cảnh báo hoặc còn ô trống (hiện ở tab "Chưa đủ thông tin" để xem và gộp). */
 export const isIncomplete = (person: LaborPerson) => person.warnings.length > 0 || LABOR_FIELDS.some((field) => !person[field].trim());
+
+/** Cảnh báo do máy chủ tự kiểm tra bằng dải máy đọc (số / tên) + họ tên mặt trước khác tên không dấu của dải máy đọc mặt sau. */
+function mrzWarnings(fullName: string, sides: CardSide[]): string[] {
+  const notes = sides.flatMap((side) => side.notes || []);
+  const mrzNames = [...new Set(sides.map((side) => side.mrzName).filter((name): name is string => !!name))];
+  const clash = fullName && mrzNames.length && !mrzNames.some((name) => sameNameNoAccent(fullName, name))
+    ? [`Họ tên khác dải máy đọc (${mrzNames[0]}) — xem lại ảnh`] : [];
+  // Trùng ý với ghi chú của máy chủ (cùng một mặt đã báo) thì chỉ giữ một.
+  return [...new Set([...notes, ...(notes.some((note) => note.startsWith('Họ tên khác')) ? [] : clash)])];
+}
 
 /**
  * Ghép các mặt thẻ thành từng người, CHỈ khi có căn cứ chắc chắn:
@@ -192,27 +270,39 @@ export const isIncomplete = (person: LaborPerson) => person.warnings.length > 0 
  *     người dùng tự gộp ở tab "Chưa đủ thông tin" (mergePeople).
  * Trường lấy ưu tiên mặt trước (tên, ngày sinh, địa chỉ), mặt sau (ngày cấp, nơi cấp); thiếu thì lấy mặt còn lại.
  */
-export function mergeSides(images: LaborImage[], sides: Map<string, CardSide>): { people: LaborPerson[]; unread: string[] } {
+export function mergeSides(images: LaborImage[], sides: Map<string, CardSide>): { people: LaborPerson[]; unread: string[]; pairedByOrder: number } {
   interface Item { image: LaborImage; side: CardSide }
   interface Group { fronts: Item[]; backs: Item[] }
   const unread: string[] = [];
   const groups: Group[] = [];
   const byNumber = new Map<string, Group>();
+  // Ảnh lấy từ file Word đã xếp sẵn (mặt trước rồi mặt sau): mặt sau không đọc được số thì ghép với mặt trước liền kề trước nó.
+  let previous: { image: LaborImage; side: CardSide; group: Group } | null = null;
+  let pairedByOrder = 0;
   for (const image of images) {
     const side = sides.get(image.id);
     if (!side || side.kind === 'OTHER') {
       if (side) unread.push(image.name);
+      previous = null;
       continue;
     }
     let group = side.idNumber ? byNumber.get(side.idNumber) : undefined;
+    // Cùng số mà dải máy đọc ghi hai tên khác nhau → hai người khác nhau (số bị đọc sai), không gộp.
+    if (group && side.mrzName && group.backs.some((item) => item.side.mrzName && !sameNameNoAccent(item.side.mrzName, side.mrzName!))) group = undefined;
+    if (!group && !side.idNumber && side.kind === 'BACK' && image.source && previous?.image.source === image.source
+      && previous.side.kind === 'FRONT' && !previous.group.backs.length) {
+      group = previous.group;
+      pairedByOrder += 1;
+    }
     if (!group) {
       group = { fronts: [], backs: [] };
       groups.push(group);
-      if (side.idNumber) byNumber.set(side.idNumber, group);
+      if (side.idNumber && !byNumber.has(side.idNumber)) byNumber.set(side.idNumber, group);
     }
     const item = { image, side };
     if (side.kind !== 'BACK') group.fronts.push(item);
     if (side.kind !== 'FRONT') group.backs.push(item);
+    previous = { image, side, group };
   }
 
   const people = groups.map((group, position): LaborPerson => {
@@ -239,14 +329,17 @@ export function mergeSides(images: LaborImage[], sides: Map<string, CardSide>): 
       numbers.size > 1 && `Hai mặt ghi số khác nhau: ${[...numbers].join(' / ')}`,
       fields.idNumber && ![9, 12].includes(fields.idNumber.length) && 'Số CCCD không đủ 12 số',
       nameWarning(fields.fullName),
+      ...mrzWarnings(fields.fullName, ordered.map((item) => item.side)),
     ].filter((item): item is string => !!item);
+    if (mrzWarnings(fields.fullName, ordered.map((item) => item.side)).some((warning) => warning.startsWith('Họ tên khác') && !uncertain.includes('fullName'))) uncertain.push('fullName');
     return {
       id: `p-${position}-${fields.idNumber || ordered[0].image.id}`,
       ...fields,
       imageIds: [...new Set(ordered.map((item) => item.image.id))],
       uncertain,
       warnings,
+      accentless: !!fields.fullName && ordered.some((item) => item.side.mrzName === fields.fullName),
     };
   });
-  return { people, unread };
+  return { people, unread, pairedByOrder };
 }

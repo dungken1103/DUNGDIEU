@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Combine, Download, Eye, FolderOpen, IdCard, LayoutGrid, RotateCcw, Trash2, Upload, X } from 'lucide-react';
+import { AlertTriangle, Check, Combine, ListChecks, Download, Eye, FolderOpen, IdCard, LayoutGrid, RotateCcw, Trash2, Upload, X } from 'lucide-react';
 import { api, downloadFile, errorMessage } from '../lib/api';
-import { type CardSide, type LaborField, type LaborImage, type LaborPerson, expandFiles, isIncomplete, mergePeople, mergeSides, nameWarning, withNameWarning } from '../lib/labor';
+import { useAuth } from '../lib/auth';
+import { type CardSide, type LaborField, type LaborImage, type LaborPerson, expandFiles, isIncomplete, mergePeople, mergeSides, nameWarning, setSurnames, surnameHint, withNameWarning, withSurname } from '../lib/labor';
+import { SurnamesPanel, type SurnameRow } from './SurnamesPanel';
 
 /** Số ảnh mỗi lần gọi AI (khớp giới hạn của máy chủ là 10). */
 const BATCH = 8;
@@ -37,9 +39,37 @@ function savedWidths(): Record<LaborField, number> {
 }
 
 interface Batch { images: LaborImage[]; error?: string }
+interface LogLine { text: string; tone?: 'ok' | 'err' }
+
+const clock = () => new Date().toLocaleTimeString('vi-VN');
+/** Số CCCD trong nhật ký chỉ hiện 4 số cuối. */
+const maskedNumber = (value: string | null) => (value ? `…${value.slice(-4)}` : 'không có số');
 
 /** Thử nghiệm: ảnh CCCD / căn cước / CMND → file "THÔNG TIN NGƯỜI LAO ĐỘNG". */
 export function LaborPage({ onHome }: { onHome: () => void }) {
+  const { isAdmin } = useAuth();
+  /** Bảng họ trên máy chủ: gợi ý khi họ AI đọc chưa có trong bảng. Chưa tải được → không gợi ý họ. */
+  const [surnameRows, setSurnameRowsState] = useState<SurnameRow[] | null>(null);
+  const [surnamesOpen, setSurnamesOpen] = useState(false);
+  const setSurnameRows = (rows: SurnameRow[] | null) => {
+    setSurnames(rows ? rows.map((row) => row.name) : null);
+    setSurnameRowsState(rows);
+  };
+  useEffect(() => {
+    api.get<SurnameRow[]>('/labor/surnames').then(({ data }) => setSurnameRows(data)).catch(() => setSurnameRows(null));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  /** "Giữ họ này": họ AI đọc là đúng → thêm vào bảng họ để lần sau và các dòng khác không hỏi nữa. */
+  const keepSurname = async (surname: string) => {
+    try {
+      const { data } = await api.post<SurnameRow>('/labor/surnames', { name: surname });
+      setSurnameRows([...(surnameRows || []).filter((row) => row.id !== data.id), data]);
+    } catch (requestError) {
+      setError(await errorMessage(requestError, 'Không thêm được họ vào bảng.'));
+    }
+  };
+  /** Nhật ký đọc ảnh, chỉ quản trị viên thấy (giống nhật ký của thẻ Đồng bộ hóa đơn). */
+  const [log, setLog] = useState<LogLine[]>([]);
+  const addLog = (text: string, tone?: LogLine['tone']) => setLog((list) => [...list, { text: `${clock()}  ${text}`, tone }]);
   const [images, setImages] = useState<LaborImage[]>([]);
   const [skipped, setSkipped] = useState<string[]>([]);
   const [sides, setSides] = useState<Map<string, CardSide>>(new Map());
@@ -123,7 +153,7 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
 
   const reset = () => {
     images.forEach((image) => URL.revokeObjectURL(image.url));
-    setImages([]); setSkipped([]); setSides(new Map()); setPeople([]); setUnread([]); setFailed([]); setProgress(null); setError('');
+    setImages([]); setSkipped([]); setSides(new Map()); setPeople([]); setUnread([]); setFailed([]); setProgress(null); setError(''); setLog([]);
   };
 
   const addFiles = async (list: FileList | File[] | null) => {
@@ -132,6 +162,7 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
     setError('');
     try {
       const { images: added, skipped: notUsed } = await expandFiles([...list]);
+      addLog(`Thêm ${added.length} ảnh từ ${list.length} tệp${notUsed.length ? `; bỏ qua ${notUsed.length} tệp: ${notUsed.slice(0, 5).join(', ')}${notUsed.length > 5 ? '…' : ''}` : ''}.`, added.length ? undefined : 'err');
       setImages((current) => [...current, ...added]);
       setSkipped((current) => [...current, ...notUsed]);
       if (!added.length) setError('Không tìm thấy ảnh nào. Chọn ảnh JPG / PNG, file Word (.docx) hoặc .zip chứa ảnh CCCD.');
@@ -145,6 +176,8 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
   /** Gửi từng lô ảnh cho AI; xong lô nào ghép lại bảng ngay. */
   const read = async (batches: Batch[]) => {
     const total = batches.reduce((sum, batch) => sum + batch.images.length, 0);
+    const startedAt = Date.now();
+    addLog(`— Bắt đầu đọc ${total} ảnh: ${batches.length} lô, mỗi lô tối đa ${BATCH} ảnh, chạy ${PARALLEL} lô cùng lúc —`);
     setProgress({ done: 0, total });
     setFailed([]);
     setError('');
@@ -154,23 +187,38 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
     const queue = [...batches];
     const worker = async () => {
       for (let batch = queue.shift(); batch; batch = queue.shift()) {
+        const label = `Lô ${batches.indexOf(batch) + 1}/${batches.length}`;
+        const batchStart = Date.now();
         const form = new FormData();
         batch.images.forEach((image) => form.append('files', image.blob, image.name.replace(/[›/\\]/g, '_')));
         try {
           const { data } = await api.post<CardSide[]>('/labor/read', form);
           data.forEach((side) => { const image = batch!.images[side.index]; if (image) results.set(image.id, side); });
+          addLog(`${label}: AI trả lời sau ${((Date.now() - batchStart) / 1000).toFixed(1)}s, ${data.length}/${batch.images.length} ảnh.`, 'ok');
+          for (const side of data) {
+            const image = batch.images[side.index];
+            const missing = (['fullName', 'idNumber', 'address', 'dateOfBirth', 'issuer', 'issueDate'] as const).filter((field) => !side[field]);
+            addLog(`   ${image?.name || `ảnh ${side.index}`}: ${side.kind} · số ${maskedNumber(side.idNumber)} · tên "${side.fullName || ''}"${side.uncertainFields.length ? ` · AI không chắc: ${side.uncertainFields.join(', ')}` : ''}${missing.length ? ` · không có: ${missing.join(', ')}` : ''}`);
+          }
           setSides(new Map(results));
           const merged = mergeSides(images, results);
           setPeople(merged.people);
           setUnread(merged.unread);
         } catch (requestError) {
-          errors.push({ images: batch.images, error: await errorMessage(requestError, 'Không đọc được lô ảnh này.') });
+          const message = await errorMessage(requestError, 'Không đọc được lô ảnh này.');
+          errors.push({ images: batch.images, error: message });
+          addLog(`${label}: LỖI sau ${((Date.now() - batchStart) / 1000).toFixed(1)}s — ${message}`, 'err');
         }
         done += batch.images.length;
         setProgress({ done, total });
       }
     };
     await Promise.all(Array.from({ length: PARALLEL }, worker));
+    const merged = mergeSides(images, results);
+    addLog(`Xong sau ${((Date.now() - startedAt) / 1000).toFixed(1)}s: ghép được ${merged.people.length} người, ${merged.people.filter(isIncomplete).length} dòng chưa đủ thông tin, ${merged.unread.length} ảnh không phải giấy tờ / không đọc được, ${errors.length} lô lỗi${merged.pairedByOrder ? `; ghép ${merged.pairedByOrder} mặt sau theo thứ tự trong file Word` : ''}.`, errors.length ? 'err' : 'ok');
+    merged.people.forEach((person, index) => {
+      if (person.warnings.length) addLog(`   Dòng ${index + 1} (${person.fullName || 'chưa có tên'}): ${person.warnings.join('; ')}`);
+    });
     setFailed(errors);
     if (errors.length) setError(`${errors.length} lô ảnh đọc lỗi: ${errors[0].error}`);
   };
@@ -188,6 +236,7 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
         ? {
           ...person,
           [field]: value,
+          ...(field === 'fullName' ? { accentless: false } : {}),
           // Sửa họ tên: kiểm tra lại chính tả; vẫn sai thì giữ ô vàng + cảnh báo.
           uncertain: person.uncertain.filter((item) => item !== field || (field === 'fullName' && !!nameWarning(value))),
           warnings: field === 'fullName' ? withNameWarning(person.warnings, value) : person.warnings,
@@ -245,7 +294,14 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
             <div className="brand-mark"><IdCard size={20} /></div>
             <div className="font-bold tracking-tight text-slate-900">Sổ Sách <span className="font-normal text-slate-400">· Thông tin người lao động (thử nghiệm)</span></div>
           </div>
-          <button className="button button-ghost" onClick={onHome} type="button"><LayoutGrid size={15} /> Trang chủ</button>
+          <div className="flex items-center gap-2">
+            {isAdmin && (
+              <button className="button button-ghost" onClick={() => setSurnamesOpen(true)} title="Bảng họ dùng để gợi ý khi kiểm tra họ tên (chỉ admin)" type="button">
+                <ListChecks size={15} /> Bảng họ{surnameRows ? ` (${surnameRows.length})` : ''}
+              </button>
+            )}
+            <button className="button button-ghost" onClick={onHome} type="button"><LayoutGrid size={15} /> Trang chủ</button>
+          </div>
         </div>
       </header>
 
@@ -293,6 +349,18 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
               <div className="muted mt-1 text-xs">Đã đọc {progress.done} / {progress.total} ảnh{reading ? ` (mỗi lần ${BATCH} ảnh)…` : '.'}</div>
             </div>
           )}
+          {isAdmin && log.length > 0 && (
+            <div className="mt-3 space-y-1">
+              <div className="flex items-center gap-3 text-sm font-medium text-slate-700">
+                Nhật ký đọc ảnh (quản trị viên)
+                <button className="button button-secondary text-sm" type="button" onClick={() => void navigator.clipboard?.writeText(log.map((line) => line.text).join('\n'))}>Chép</button>
+                <button className="button button-ghost text-sm" type="button" onClick={() => setLog([])}>Xóa nhật ký</button>
+              </div>
+              <div className="max-h-56 overflow-auto rounded-lg bg-slate-50 p-3 font-mono text-xs">
+                {log.map((line, index) => <div key={index} className={`whitespace-pre-wrap ${line.tone === 'ok' ? 'text-green-700' : line.tone === 'err' ? 'text-red-700' : 'text-slate-700'}`}>{line.text}</div>)}
+              </div>
+            </div>
+          )}
           {error && (
             <div className="error-banner mt-3 flex items-center justify-between gap-3" role="alert">
               <span>{error}</span>
@@ -336,7 +404,7 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
               <div className="tab-switch pill-tabs" role="tablist">
                 <button role="tab" aria-selected={view === 'all'} className={view === 'all' ? 'tab-active' : ''} onClick={() => setView('all')} type="button">Tất cả ({people.length})</button>
                 <button role="tab" aria-selected={view === 'incomplete'} className={view === 'incomplete' ? 'tab-active' : ''} onClick={() => setView('incomplete')} type="button">
-                  Chưa đủ thông tin ({incompleteCount})
+                  Cần xử lý ({incompleteCount})
                 </button>
               </div>
               <span className="muted text-xs">
@@ -401,6 +469,24 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
                       <td className="whitespace-nowrap">
                         <button className="source-button" onClick={() => setPreview(person)} type="button"><Eye size={14} /> {person.imageIds.length}</button>
                         {person.warnings.map((warning) => <div key={warning} className="mt-1 flex items-center gap-1 text-[11px] text-amber-700"><AlertTriangle size={11} /> {warning}</div>)}
+                        {person.accentless && <div className="mt-1 text-[11px] text-slate-500" title="Tên lấy từ dải máy đọc mặt sau nên không có dấu; sửa trực tiếp trong ô nếu cần">Tên không dấu (từ dải máy đọc)</div>}
+                        {(() => {
+                          const hint = surnameHint(person.fullName);
+                          if (!hint || (!hint.canKeep && !hint.suggestions.length)) return null;
+                          return (
+                            <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-slate-500">
+                              Họ "{hint.first}" chưa có trong bảng:
+                              {hint.canKeep && (
+                                <button className="inline-flex items-center gap-0.5 rounded border border-slate-400 px-1.5 py-0.5 font-semibold text-slate-700 hover:bg-slate-100" type="button"
+                                  title="Họ này đúng — thêm vào bảng họ" onClick={() => void keepSurname(hint.first)}><Check size={11} /> Giữ "{hint.first}"</button>
+                              )}
+                              {hint.suggestions.map((surname) => (
+                                <button key={surname} className="rounded border border-teal-600 px-1.5 py-0.5 font-semibold text-teal-700 hover:bg-teal-50" type="button"
+                                  title={`Đổi tiếng đầu thành "${surname}"`} onClick={() => edit(person.id, 'fullName', withSurname(person.fullName, surname))}>{surname}</button>
+                              ))}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td>
                         <button className="icon-button" title="Bỏ người này khỏi file xuất" onClick={() => setPeople((current) => current.filter((item) => item.id !== person.id))} type="button"><Trash2 size={14} /></button>
@@ -419,6 +505,8 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
           </section>
         )}
       </div>
+
+      {surnamesOpen && isAdmin && <SurnamesPanel rows={surnameRows || []} onChange={setSurnameRows} onClose={() => setSurnamesOpen(false)} />}
 
       {preview && (
         <div className="modal-backdrop" role="presentation" onClick={() => setPreview(null)}>

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, ChevronDown, KeyRound, Pencil, Plus, Power, Trash2 } from 'lucide-react';
+import { Check, KeyRound, Pencil, Plus, Power, Trash2, X } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
-import { useAuth } from '../lib/auth';
 import { ExcelFilterCell } from './ExcelFilter';
 import { useExcelFilter } from '../lib/excelFilter';
 
@@ -48,9 +47,42 @@ const EVENT_BADGE: Record<string, string> = {
 
 const formatTime = (value: string | null) => (value ? new Date(value).toLocaleString('vi-VN') : '—');
 
-/** Admin thêm / sửa / xóa key; người dùng chỉ xem danh sách và trạng thái. */
-export function KeysPanel() {
-  const { isAdmin } = useAuth();
+/**
+ * Thẻ ở bước "Công ty & danh mục" cho mọi người dùng: chỉ cho biết đã dùng mấy / tổng số key (hôm nay).
+ * Thêm / sửa / xóa key nằm riêng trong menu admin (KeysManagePanel).
+ */
+export function KeysSummary() {
+  const [keys, setKeys] = useState<ApiKeyRow[] | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const load = () => api.get<ApiKeyRow[]>('/keys').then(({ data }) => { setKeys(data); setError(''); }).catch(async (requestError) => setError(await errorMessage(requestError, 'Không tải được số key.')));
+    void load();
+    const timer = setInterval(() => void load(), POLL_MS);
+    return () => clearInterval(timer);
+  }, []);
+
+  const total = keys?.length ?? 0;
+  const used = keys?.filter((row) => row.callsToday > 0).length ?? 0;
+  const usable = keys?.filter((row) => row.status === 'ACTIVE').length ?? 0;
+  return (
+    <section className="card">
+      <p className="eyebrow">GEMINI</p>
+      <h2><KeyRound className="mr-2 inline text-slate-400" size={17} />API key</h2>
+      {error && <div className="error-banner mt-3" role="alert">{error}</div>}
+      {keys && (
+        <p className="muted mt-1">
+          {total === 0
+            ? 'Chưa có key nào — nhờ quản trị viên thêm key để bóc tách sao kê.'
+            : <>Đã dùng <b className="text-slate-700">{used}/{total}</b> key hôm nay{usable === 0 ? ' — không còn key khả dụng, nhờ quản trị viên thêm key mới.' : ` · còn ${usable} key khả dụng. Hết hạn mức sẽ tự chuyển sang key kế tiếp.`}</>}
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** Admin thêm / sửa / xóa key (mở từ menu tài khoản → Quản trị → API key). */
+export function KeysManagePanel({ onClose }: { onClose: () => void }) {
+  const isAdmin = true;
   const [editing, setEditing] = useState<{ id: number; label: string } | null>(null);
   const keyValues = useCallback(({ row, index }: { row: ApiKeyRow; index: number }): Record<string, unknown> => ({
     index: index + 1, label: row.label, key: row.maskedKey, status: STATUS_BADGE[row.status].label, today: row.callsToday, total: row.callsTotal,
@@ -59,7 +91,6 @@ export function KeysPanel() {
   const excel = useExcelFilter(keyValues);
   const [keys, setKeys] = useState<ApiKeyRow[]>([]);
   const [events, setEvents] = useState<KeyEvent[]>([]);
-  const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
   const [label, setLabel] = useState('');
   const [busy, setBusy] = useState(false);
@@ -122,10 +153,11 @@ export function KeysPanel() {
   const current = usable[0];
 
   return (
-    <section className="card">
-      <button className="section-heading w-full text-left" onClick={() => setOpen(!open)} type="button">
+    <div className="modal-backdrop" role="presentation" onClick={onClose}>
+    <section className="card panel-modal" role="dialog" aria-modal="true" aria-label="API key" onClick={(event) => event.stopPropagation()}>
+      <div className="section-heading">
         <div>
-          <p className="eyebrow">GEMINI</p>
+          <p className="eyebrow">GEMINI · QUẢN TRỊ</p>
           <h2><KeyRound className="mr-2 inline text-slate-400" size={17} />API key</h2>
           <p className="muted mt-1">
             {keys.length === 0
@@ -135,14 +167,13 @@ export function KeysPanel() {
                 : `Đang dùng "${current.label}" · ${usable.length}/${keys.length} key khả dụng. Hết hạn mức sẽ tự chuyển sang key kế tiếp.`}
           </p>
         </div>
-        <ChevronDown className={open ? 'rotate-180 text-slate-400' : 'text-slate-400'} size={18} />
-      </button>
+        <button className="icon-button" onClick={onClose} aria-label="Đóng" type="button"><X size={18} /></button>
+      </div>
 
       {error && <div className="error-banner mt-4" role="alert">{error}</div>}
 
-      {open && (
+      {(
         <>
-          {!isAdmin && <p className="muted mt-4 text-xs">Chỉ quản trị viên được thêm, sửa, xóa key.</p>}
           {isAdmin && <div className="mt-5 flex flex-wrap items-start gap-2">
             <textarea
               className="text-input min-h-20 min-w-80 flex-1 py-2"
@@ -218,5 +249,6 @@ export function KeysPanel() {
         </>
       )}
     </section>
+    </div>
   );
 }

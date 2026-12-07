@@ -608,7 +608,7 @@ interface EditableProps {
 }
 
 /** Ô hiển thị, bấm vào để sửa; chỉ gửi thay đổi khi rời ô hoặc nhấn Enter. */
-function Editable({ value, onChange, numeric = false, multiline = false, align, highlight = false, placeholder, blankLabel, list }: EditableProps) {
+export function Editable({ value, onChange, numeric = false, multiline = false, align, highlight = false, placeholder, blankLabel, list }: EditableProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const isNull = value === null || value === undefined;

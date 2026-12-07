@@ -8,10 +8,16 @@ import { DateInput } from './DateInput';
 type Kind = 'purchase' | 'sold';
 type Mode = Kind | 'both';
 export interface SyncedXml { name: string; base64: string }
-export interface SyncedList { kind: Kind; rows: Record<string, unknown>[]; xmls: SyncedXml[]; failed: string[] }
-type SyncEvent = { type: string; text?: string; rows?: Record<string, unknown>[]; xmls?: SyncedXml[]; failed?: string[] };
+export interface SyncedList { kind: Kind; rows: Record<string, unknown>[]; xmls: SyncedXml[]; failed: string[]; details?: Record<string, unknown> }
+type SyncEvent = { type: string; text?: string; rows?: Record<string, unknown>[]; xmls?: SyncedXml[]; failed?: string[]; details?: Record<string, unknown> };
 
 const USER_KEY = 'soSach.hddtUser';
+/** Ô "Kết quả kiểm tra" của hóa đơn mua vào trên cổng (mã ttxly cổng gửi đi). Cổng mặc định "Đã cấp mã hóa đơn". */
+const CHECKS = [
+  ['5', 'Đã cấp mã hóa đơn'],
+  ['6', 'Cục Thuế đã nhận không mã'],
+  ['8', 'Cục Thuế đã nhận hóa đơn có mã khởi tạo từ máy tính tiền'],
+] as const;
 export const SHOW_KEY = 'soSach.showPortalWindow';
 const pad = (n: number) => String(n).padStart(2, '0');
 const isoDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -65,6 +71,7 @@ const readUser = () => { try { return localStorage.getItem(USER_KEY) || ''; } ca
 export function PortalSyncBar({ onSynced, onStart }: { onSynced: (lists: SyncedList[], range: string) => Promise<void>; onStart?: () => void }) {
   const now = new Date();
   const [mode, setMode] = useState<Mode>('purchase');
+  const [check, setCheck] = useState<string>('5'); // 'all' = chạy lần lượt cả 3 loại
   // Cửa sổ cổng thuế: thu nhỏ chạy ngầm (mặc định) hay nổi lên để xem thao tác — nhớ theo máy.
   const [showWindow, setShowWindow] = useState(() => { try { return localStorage.getItem(SHOW_KEY) === '1'; } catch { return false; } });
   const [optionsOpen, setOptionsOpen] = useState(false); // lựa chọn ẩn: bấm vào ô "Đã bật extension" mới hiện
@@ -73,6 +80,15 @@ export function PortalSyncBar({ onSynced, onStart }: { onSynced: (lists: SyncedL
   const [password, setPassword] = useState('');
   const [from, setFrom] = useState(isoDate(new Date(now.getFullYear(), now.getMonth(), 1)));
   const [to, setTo] = useState(isoDate(now));
+  /** Đổi ngày bắt đầu → ngày kết thúc là cuối tháng đó (28/29/30/31); tháng chưa hết thì lấy hôm nay. */
+  const changeFrom = (value: string) => {
+    setFrom(value);
+    if (!value) return;
+    const [year, month] = value.split('-').map(Number);
+    const monthEnd = isoDate(new Date(year, month, 0)); // ngày 0 của tháng sau = ngày cuối tháng này
+    const today = isoDate(new Date());
+    setTo(monthEnd < today ? monthEnd : today);
+  };
   const [extension, setExtension] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [log, setLog] = useState<{ text: string; tone?: 'ok' | 'err' }[]>([]);
@@ -121,7 +137,7 @@ export function PortalSyncBar({ onSynced, onStart }: { onSynced: (lists: SyncedL
     return () => { window.removeEventListener('message', onMessage); clearInterval(timer); };
   }, []);
 
-  const runOne = (kind: Kind, pass: string) => new Promise<SyncedList>((resolve, reject) => {
+  const runOne = (kind: Kind, pass: string, result?: string) => new Promise<SyncedList>((resolve, reject) => {
     const sentAt = Date.now();
     lastEvent.current = sentAt;
     accepted.current = false;
@@ -137,11 +153,11 @@ export function PortalSyncBar({ onSynced, onStart }: { onSynced: (lists: SyncedL
     const finish = (event: SyncEvent) => {
       clearInterval(watchdog);
       waiter.current = null;
-      if (event.type === 'result') resolve({ kind, rows: event.rows || [], xmls: event.xmls || [], failed: event.failed || [] });
+      if (event.type === 'result') resolve({ kind, rows: event.rows || [], xmls: event.xmls || [], failed: event.failed || [], details: event.details });
       else reject(new Error(event.text || 'Đồng bộ không thành công.'));
     };
     waiter.current = finish;
-    window.postMessage({ __soSachSyncCmd: 'start', username: username.trim(), password: pass, from: dmy(from), to: dmy(to), kind, show: showWindow }, location.origin);
+    window.postMessage({ __soSachSyncCmd: 'start', username: username.trim(), password: pass, from: dmy(from), to: dmy(to), kind, show: showWindow, check: result }, location.origin);
   });
 
   const start = async () => {
@@ -157,15 +173,19 @@ export function PortalSyncBar({ onSynced, onStart }: { onSynced: (lists: SyncedL
     setLog([]);
     setDiagnostic('');
     const kinds: Kind[] = mode === 'both' ? ['purchase', 'sold'] : [mode];
+    // Mua vào: mỗi "Kết quả kiểm tra" là một lượt tra cứu riêng trên cổng.
+    const results = check === 'all' ? CHECKS.map(([value]) => value as string) : [check];
+    const runs = kinds.flatMap((kind): { kind: Kind; result?: string }[] => (kind === 'purchase' ? results.map((result) => ({ kind, result })) : [{ kind }]));
     const lists: SyncedList[] = [];
-    kindCount.current = kinds.length;
+    kindCount.current = runs.length;
     setProgress({ pct: 0.01, label: 'Đang bắt đầu…' });
     try {
-      for (const [index, kind] of kinds.entries()) {
+      for (const [index, { kind, result }] of runs.entries()) {
         kindIndex.current = index;
-        setLog((list) => [...list, { text: `— ${kind === 'purchase' ? 'Hóa đơn mua vào' : 'Hóa đơn bán ra'} —` }]);
-        // Mỗi loại mở 1 cửa sổ cổng mới và tự đăng nhập lại (cổng mất đăng nhập khi tải lại trang).
-        lists.push(await runOne(kind, pass));
+        const label = result ? ` · ${CHECKS.find(([value]) => value === result)![1]}` : '';
+        setLog((list) => [...list, { text: `— ${kind === 'purchase' ? 'Hóa đơn mua vào' : 'Hóa đơn bán ra'}${label} —` }]);
+        // Mỗi lượt mở 1 cửa sổ cổng mới và tự đăng nhập lại (cổng mất đăng nhập khi tải lại trang).
+        lists.push(await runOne(kind, pass, result));
       }
       const total = lists.reduce((sum, list) => sum + list.rows.length, 0);
       const xmlCount = lists.reduce((sum, list) => sum + list.xmls.length, 0);
@@ -217,6 +237,15 @@ export function PortalSyncBar({ onSynced, onStart }: { onSynced: (lists: SyncedL
           </div>
         )}
       </div>
+      {mode !== 'sold' && (
+        <label className="flex flex-wrap items-center gap-2 text-base text-slate-700">
+          <span className="font-medium text-slate-600">Kết quả kiểm tra (hóa đơn mua vào)</span>
+          <select className="text-input h-12 w-full max-w-xl text-base" value={check} disabled={running} onChange={(e) => setCheck(e.target.value)}>
+            {CHECKS.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+            <option value="all">Cả 3 loại (chạy lần lượt)</option>
+          </select>
+        </label>
+      )}
       {/* Tải + tự cài tiện ích đồng bộ (mở sẵn khi máy này chưa cài). */}
       <details className="rounded-lg border border-slate-200 p-3" open={!extension}>
         <summary className="cursor-pointer text-base font-semibold text-slate-700">{extension ? 'Tải lại / cập nhật tiện ích đồng bộ' : 'Cài tiện ích đồng bộ (bắt buộc, làm 1 lần trên mỗi máy)'}</summary>
@@ -236,7 +265,7 @@ export function PortalSyncBar({ onSynced, onStart }: { onSynced: (lists: SyncedL
         </label>
         <label className="block">
           <span className="mb-1 block text-sm font-medium text-slate-600">Ngày lập từ</span>
-          <DateInput className="text-input h-12 w-44 text-base" value={from} disabled={running} onChange={setFrom} />
+          <DateInput className="text-input h-12 w-44 text-base" value={from} disabled={running} onChange={changeFrom} />
         </label>
         <label className="block">
           <span className="mb-1 block text-sm font-medium text-slate-600">đến</span>

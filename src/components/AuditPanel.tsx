@@ -30,6 +30,7 @@ const GROUPS: [string, string][] = [
   ['export', 'Xuất file'],
   ['session', 'Phiên làm việc'],
   ['key', 'API key'],
+  ['invoice_session', 'Phiên hóa đơn'],
   ['feature', 'Ẩn / hiện card'],
 ];
 

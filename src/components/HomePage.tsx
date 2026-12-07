@@ -3,6 +3,7 @@ import { ArrowRight, FileSpreadsheet, IdCard, Landmark, ReceiptText, RefreshCw }
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { AccountPanel } from './AccountPanel';
+import { KeysManagePanel } from './KeysPanel';
 import { AuditPanel } from './AuditPanel';
 import { UserMenu } from './UserMenu';
 import { UsersPanel } from './UsersPanel';
@@ -76,7 +77,7 @@ const TILES: Tile[] = [
 /** Trang chủ: các ô chức năng của công cụ. */
 export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
   const { user, isAdmin, isStaff, logout } = useAuth();
-  const [panel, setPanel] = useState<'account' | 'users' | 'audit' | 'access' | null>(null);
+  const [panel, setPanel] = useState<'account' | 'users' | 'audit' | 'access' | 'keys' | null>(null);
   /** null = chưa tải xong: chưa hiện card nào để card đang ẩn không nháy lên. */
   const [visible, setVisible] = useState<Partial<Record<ModuleId, boolean>> | null>(null);
   const [saving, setSaving] = useState(false);
@@ -123,6 +124,7 @@ export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
             onAccount={() => setPanel('account')}
             onUsers={() => setPanel('users')}
             onAudit={() => setPanel('audit')}
+            onKeys={() => setPanel('keys')}
             onLogout={() => void logout()}
           />
         </div>
@@ -180,6 +182,7 @@ export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
       {panel === 'account' && <AccountPanel onClose={() => setPanel(null)} />}
       {panel === 'users' && isAdmin && <UsersPanel onClose={() => setPanel(null)} />}
       {panel === 'audit' && isAdmin && <AuditPanel onClose={() => setPanel(null)} />}
+      {panel === 'keys' && isAdmin && <KeysManagePanel onClose={() => setPanel(null)} />}
       {panel === 'access' && isStaff && <CompanyAccessPanel onClose={() => setPanel(null)} />}
     </main>
   );
