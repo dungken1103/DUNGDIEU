@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
-import { LoginScreen, PendingScreen } from './components/AuthScreen';
-import { HomePage, type ModuleId } from './components/HomePage';
-import { InvoicePortalPage } from './components/InvoicePortalPage';
-import { LaborPage } from './components/LaborPage';
-import { AuthProvider, useAuth } from './lib/auth';
+import { LoginScreen, PendingScreen } from './components/account/AuthScreen';
+import { HomePage, type ModuleId } from './components/home/HomePage';
+import { InvoicePortalPage } from './components/invoice/InvoicePortalPage';
+import { LaborPage } from './components/labor/LaborPage';
+import { AuthProvider, useAuth } from './lib/core/auth';
 import './styles.css';
 
 /** Màn hình theo địa chỉ: #/sao-ke = sao kê → MISA; còn lại = trang chủ (F5 vẫn giữ đúng màn hình). */

@@ -1,32 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Building2, Cloud, CloudOff, Landmark, LoaderCircle, Pause, Play, RotateCcw, Save, X, LayoutGrid } from 'lucide-react';
-import { AccountPanel } from './components/AccountPanel';
-import { AuditPanel } from './components/AuditPanel';
-import { UsersPanel } from './components/UsersPanel';
-import { CompanyAccessPanel } from './components/CompanyAccessPanel';
-import { useAuth } from './lib/auth';
-import { AliasCard } from './components/AliasCard';
-import { AliasSuggestionsPanel } from './components/AliasSuggestionsPanel';
-import { CompanyPanel, type LedgerKind } from './components/CompanyPanel';
-import { ExportPanel, hasTemplate, type ExportFormat, type ExportKind } from './components/ExportPanel';
-import { ImagePreviewModal } from './components/ImagePreviewModal';
-import { InvoicePanel } from './components/InvoicePanel';
-import { KeysManagePanel, KeysSummary } from './components/KeysPanel';
-import { LedgerReportPanel } from './components/LedgerReportPanel';
-import { ReconciliationPanel } from './components/ReconciliationPanel';
-import { RulesEditor } from './components/RulesEditor';
-import { UserMenu } from './components/UserMenu';
-import { StepNav, type Step, type StepId } from './components/StepNav';
-import { SessionsPanel, sessionTitle, type SaveState, type SessionIssue, type SessionSummary } from './components/SessionsPanel';
-import { TransactionTable } from './components/TransactionTable';
-import { UploadZone, isInvoiceFile, isStatementFile, type UploadFile } from './components/UploadZone';
-import { api, downloadFile, errorMessage } from './lib/api';
-import { collectNewObjects, suggestAccounting, suggestAccountingAsync } from './lib/accounting';
-import { autoMatchInvoices } from './lib/invoices';
-import { CATEGORIES, categoryOf } from './lib/categories';
-import { reconcile } from './lib/reconcile';
-import { nameKey } from './lib/text';
-import { buildVouchers } from './lib/vouchers';
+import { AccountPanel } from './components/account/AccountPanel';
+import { AuditPanel } from './components/admin/AuditPanel';
+import { UsersPanel } from './components/admin/UsersPanel';
+import { CompanyAccessPanel } from './components/company/CompanyAccessPanel';
+import { useAuth } from './lib/core/auth';
+import { AliasCard } from './components/statement/AliasCard';
+import { AliasSuggestionsPanel } from './components/statement/AliasSuggestionsPanel';
+import { CompanyPanel, type LedgerKind } from './components/company/CompanyPanel';
+import { ExportPanel, hasTemplate, type ExportFormat, type ExportKind } from './components/statement/ExportPanel';
+import { ImagePreviewModal } from './components/statement/ImagePreviewModal';
+import { InvoicePanel } from './components/invoice/InvoicePanel';
+import { KeysManagePanel, KeysSummary } from './components/admin/KeysPanel';
+import { LedgerReportPanel } from './components/statement/LedgerReportPanel';
+import { ReconciliationPanel } from './components/statement/ReconciliationPanel';
+import { RulesEditor } from './components/statement/RulesEditor';
+import { UserMenu } from './components/account/UserMenu';
+import { StepNav, type Step, type StepId } from './components/statement/StepNav';
+import { SessionsPanel, sessionTitle, type SaveState, type SessionIssue, type SessionSummary } from './components/statement/SessionsPanel';
+import { TransactionTable } from './components/statement/TransactionTable';
+import { UploadZone, isInvoiceFile, isStatementFile, isTransferFile, type UploadFile } from './components/statement/UploadZone';
+import { api, downloadFile, errorMessage } from './lib/core/api';
+import { collectNewObjects, suggestAccounting, suggestAccountingAsync } from './lib/statement/accounting';
+import { autoMatchInvoices } from './lib/invoice/invoices';
+import { applyTransfers, type TransferOrder } from './lib/statement/transfers';
+import { CATEGORIES, categoryOf } from './lib/statement/categories';
+import { reconcile } from './lib/statement/reconcile';
+import { nameKey } from './lib/core/text';
+import { buildVouchers } from './lib/invoice/vouchers';
 import type {
   AccountingRule,
   CatalogObject,
@@ -97,6 +98,9 @@ const ruleFromTransaction = (transaction: Transaction): Partial<AccountingRule> 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Màn hình Sao kê → MISA. onHome: nút quay về trang chủ (logo). */
+/** Thẻ "Hóa đơn đi kèm" đang ẩn (user bỏ khỏi giao diện); đặt true để hiện lại — code ghép hóa đơn vẫn còn nguyên. */
+const SHOW_INVOICE_UPLOAD = false;
+
 export default function App({ onHome }: { onHome?: () => void } = {}) {
   const [companies, setCompanies] = useState<CompanySummary[]>([]);
   const [company, setCompany] = useState<Company | null>(null);
@@ -122,6 +126,10 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [invoiceErrors, setInvoiceErrors] = useState<string[]>([]);
   const [invoiceLoading, setInvoiceLoading] = useState(false);
+  // File lệnh chuyển tiền (Transfer…list…xlsx): ghép người thụ hưởng và tách dòng phí vào sao kê.
+  const [transferFiles, setTransferFiles] = useState<UploadFile[]>([]);
+  const [transfers, setTransfers] = useState<TransferOrder[]>([]);
+  const [transferLoading, setTransferLoading] = useState(false);
 
   const [mode, setMode] = useState<TableMode>('REVIEW');
   /** Đang gợi ý hạch toán (chạy từng đợt để trang không bị treo): đã xong / tổng số dòng. */
@@ -203,6 +211,11 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
       if (cancelled) return;
       setSuggesting(null);
       setTransactions((current) => (current === base ? next : suggestAccounting(current, company, ownNames)));
+    }).catch(async (suggestError: unknown) => {
+      if (cancelled) return;
+      console.error('[Gợi ý hạch toán]', suggestError);
+      setSuggesting(null);
+      setError(`Gợi ý hạch toán bị lỗi: ${suggestError instanceof Error ? suggestError.message : String(suggestError)}`);
     });
     return () => {
       cancelled = true;
@@ -211,6 +224,14 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
     // ownNames chỉ đổi khi bóc tách xong, lúc đó đã gợi ý trực tiếp.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [company]);
+
+  // Còn dòng chưa có hạch toán (vd phiên cũ, dòng mới tách từ file lệnh chuyển tiền) → gợi ý bù để có TK Nợ / Có mặc định.
+  const missingAccounting = !!company && transactions.some((item) => !item.accounting);
+  useEffect(() => {
+    if (!missingAccounting || !company) return;
+    setTransactions((current) => suggestAccounting(current, company, ownNames));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [missingAccounting, company]);
 
   const reconciliation = useMemo(() => reconcile(statements, transactions), [statements, transactions]);
   const build = useMemo(
@@ -342,6 +363,21 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
       let next = await suggestAccountingAsync(result.transactions, company, names, (done, total) => setSuggesting({ done, total }));
       setSuggesting(null);
       if (invoices.length) next = autoMatchInvoices(next, invoices);
+      let transferNote = '';
+      let transferList = transfers;
+      if (!transferList.length && transferFiles.length) {
+        // Có file lệnh chuyển tiền nhưng chưa bấm đọc → đọc luôn tại đây.
+        const form = new FormData();
+        transferFiles.forEach(({ file }) => form.append('files', file));
+        transferList = (await api.post<{ transfers: TransferOrder[] }>('/statement/transfers', form)).data.transfers;
+        setTransfers(transferList);
+      }
+      if (transferList.length) {
+        const merged = applyTransfers(next, transferList);
+        next = await suggestAccountingAsync(merged.transactions, company, names, (done, total) => setSuggesting({ done, total }));
+        setSuggesting(null);
+        transferNote = transferSummary(merged);
+      }
       setExtractedFiles(snapshot);
       setStatements(result.files);
       setWarnings(result.warnings);
@@ -359,7 +395,8 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
         aiCalls > 0 && (excel || started.cachedChunks) ? `chỉ gọi AI cho ${aiCalls} phần` : '',
         aiCalls === 0 ? 'không tốn lượt gọi AI nào' : '',
       ].filter(Boolean);
-      if (excel || started.cachedChunks) setNotice(`${notes.join(' · ')}.`);
+      const extractNote = excel || started.cachedChunks ? `${notes.join(' · ')}.` : '';
+      if (extractNote || transferNote) setNotice([extractNote, transferNote].filter(Boolean).join(' '));
 
       // Mỗi lần bóc tách tạo một phiên làm việc mới (tự lưu các lần sửa sau đó).
       try {
@@ -393,6 +430,40 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
       setError(await errorMessage(requestError, 'Không điều khiển được tiến trình bóc tách.'));
     } finally {
       setControlling(false);
+    }
+  };
+
+  const transferSummary = (merged: ReturnType<typeof applyTransfers>) => {
+    const parts = [`Lệnh chuyển tiền: ghép ${merged.matched} lệnh`];
+    if (merged.split) parts.push(`tách ${merged.split} dòng phí`);
+    if (merged.skipped) parts.push(`bỏ qua ${merged.skipped} lệnh không thành công`);
+    if (merged.unmatched.length) parts.push(`${merged.unmatched.length} lệnh không thấy dòng sao kê khớp (${merged.unmatched.slice(0, 3).map((order) => order.beneficiary).join('; ')}${merged.unmatched.length > 3 ? '…' : ''})`);
+    return `${parts.join(' · ')}.`;
+  };
+
+  /** Đọc file lệnh chuyển tiền; nếu đã có sao kê thì ghép luôn (chưa có thì ghép khi bóc tách xong). */
+  const readTransfers = async () => {
+    setTransferLoading(true);
+    setError('');
+    try {
+      const data = new FormData();
+      transferFiles.forEach(({ file }) => data.append('files', file));
+      const { data: result } = await api.post<{ transfers: TransferOrder[]; errors: string[] }>('/statement/transfers', data);
+      setTransfers(result.transfers);
+      const problems = result.errors.length ? ` ${result.errors.join(' ')}` : '';
+      if (!transactions.length) {
+        setNotice(`Đã đọc ${result.transfers.length} lệnh chuyển tiền — sẽ ghép vào sao kê khi bóc tách.${problems}`);
+        return;
+      }
+      const merged = applyTransfers(transactions, result.transfers);
+      const next = await suggestAccountingAsync(merged.transactions, company, ownNames, (done, total) => setSuggesting({ done, total }));
+      setSuggesting(null);
+      setTransactions(next);
+      setNotice(`${transferSummary(merged)}${problems}`);
+    } catch (requestError) {
+      setError(await errorMessage(requestError, 'Không đọc được file lệnh chuyển tiền.'));
+    } finally {
+      setTransferLoading(false);
     }
   };
 
@@ -567,6 +638,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
         debit: transaction.debitAmount,
         credit: transaction.creditAmount,
         description: transaction.description,
+        beneficiary: transaction.beneficiary || '',
       })),
     };
   };
@@ -628,8 +700,10 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   };
 
   const reset = () => {
-    [...statementFiles, ...invoiceFiles].forEach(({ previewUrl }) => URL.revokeObjectURL(previewUrl));
+    [...statementFiles, ...invoiceFiles, ...transferFiles].forEach(({ previewUrl }) => URL.revokeObjectURL(previewUrl));
     setStatementFiles([]);
+    setTransferFiles([]);
+    setTransfers([]);
     setExtractedFiles([]);
     setInvoiceFiles([]);
     setStatements([]);
@@ -817,7 +891,15 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
               <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
                 <UploadZone
                   files={statementFiles}
-                  onFilesChange={setStatementFiles}
+                  onFilesChange={(list) => {
+                    // File lệnh chuyển tiền (Transferpresent_list…) thả nhầm vào ô sao kê → tự chuyển sang ô Lệnh chuyển tiền.
+                    const moved = list.filter((item) => /transfer/i.test(item.file.name));
+                    if (moved.length) {
+                      setTransferFiles((current) => [...current, ...moved.filter((item) => !current.some((existing) => existing.file.name === item.file.name))]);
+                      setNotice(`Đã chuyển ${moved.length} file lệnh chuyển tiền sang ô "Lệnh chuyển tiền" — bấm "Bóc tách dữ liệu" là tự ghép luôn.`);
+                    }
+                    setStatementFiles(list.filter((item) => !/transfer/i.test(item.file.name)));
+                  }}
                   onExtract={extract}
                   loading={loading}
                   eyebrow="SAO KÊ NGÂN HÀNG"
@@ -854,6 +936,21 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
                   )}
                 />
                 <UploadZone
+                  files={transferFiles}
+                  onFilesChange={setTransferFiles}
+                  onExtract={readTransfers}
+                  loading={transferLoading}
+                  eyebrow="TÙY CHỌN"
+                  title="Lệnh chuyển tiền (file transfer)"
+                  hint="File Excel Transfer…list…xlsx tải từ Vietcombank. Chỉ lệnh trạng thái Thành công được dùng: thêm cột Người thụ hưởng và tách giao dịch có phí thành 2 dòng (số tiền giao dịch / số tiền phí). Đọc thẳng, không dùng AI."
+                  formats="EXCEL (.xlsx, .xls)"
+                  accept=".xlsx,.xls"
+                  isAccepted={isTransferFile}
+                  maxFiles={10}
+                  actionLabel="Đọc lệnh chuyển tiền"
+                  loadingLabel="Đang đọc..."
+                />
+                {SHOW_INVOICE_UPLOAD && <UploadZone
                   files={invoiceFiles}
                   onFilesChange={setInvoiceFiles}
                   onExtract={extractInvoices}
@@ -867,7 +964,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
                   maxFiles={100}
                   actionLabel="Đọc hóa đơn"
                   loadingLabel="Đang đọc..."
-                />
+                />}
               </div>
               <SessionsPanel
                 companyId={company?.id ?? null}

@@ -81,6 +81,12 @@ export interface Transaction {
   /** Phân loại GD chọn tay; trống thì dùng gợi ý theo từ khóa. */
   category?: string;
   accounting?: Accounting;
+  /** Tên người thụ hưởng, lấy từ file lệnh chuyển tiền (Transfer…list…xlsx) đã ghép với dòng này. */
+  beneficiary?: string;
+  /** Tên người / công ty do người dùng sửa tay (nhiều tên cách nhau bằng xuống dòng); thắng tên tự tách từ diễn giải. */
+  nameOverride?: string;
+  /** Dòng này là phần PHÍ tách ra từ giao dịch có id này (ngân hàng gộp tiền + phí trên một dòng sao kê). */
+  feeOf?: string;
   /** Trùng với giao dịch này (id) ở tệp sao kê khác cùng tài khoản — không xuất phiếu, không vào sao kê chi tiết. */
   duplicateOf?: string;
 }
@@ -210,6 +216,8 @@ export interface Company {
   name: string;
   customers: CatalogObject[];
   suppliers: CatalogObject[];
+  /** Danh mục hàng hóa, dịch vụ (để gán mã hàng cho hóa đơn mua vào). */
+  items?: { code: string; name: string; unit: string; altUnit: string }[];
   /** Danh sách nhân viên (công ty cũ có thể chưa có). */
   employees?: CatalogObject[];
   /** Tài khoản ngân hàng của công ty (công ty cũ có thể chưa có). */
