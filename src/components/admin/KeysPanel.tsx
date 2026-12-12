@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Check, KeyRound, Pencil, Plus, Power, Trash2, X } from 'lucide-react';
 import { api, errorMessage } from '../../lib/core/api';
 import { ExcelFilterCell } from '../common/ExcelFilter';
+import { SheetTable } from '../common/SheetTable';
 import { useExcelFilter } from '../../lib/core/excelFilter';
 
 type KeyStatus = 'ACTIVE' | 'EXHAUSTED' | 'INVALID' | 'DISABLED';
@@ -187,7 +188,7 @@ export function KeysManagePanel({ onClose }: { onClose: () => void }) {
           </div>}
 
           <div className="table-scroll mt-4">
-            <table className="transaction-table" style={{ minWidth: 760 }}>
+            <SheetTable sheet="keys" className="transaction-table" style={{ minWidth: 760 }}>
               <thead>
                 <tr>
                   <th>#</th><th>TÊN</th><th>KEY</th><th>TRẠNG THÁI</th><th>HÔM NAY</th><th>TỔNG</th><th>DÙNG LẦN CUỐI</th><th>GHI CHÚ</th>{isAdmin && <th />}
@@ -229,7 +230,7 @@ export function KeysManagePanel({ onClose }: { onClose: () => void }) {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SheetTable>
           </div>
 
           {isAdmin && <>

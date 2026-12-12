@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import { api, errorMessage } from '../../lib/core/api';
+import { SheetTable } from '../common/SheetTable';
 import { matchesSearch } from '../../lib/core/text';
 
 export interface SurnameRow {
@@ -83,7 +84,7 @@ export function SurnamesPanel({ rows, onChange, onClose }: { rows: SurnameRow[];
         {error && <div className="error-banner mt-3" role="alert">{error}</div>}
 
         <div className="table-scroll mt-3" style={{ maxHeight: '55vh' }}>
-          <table className="transaction-table">
+          <SheetTable sheet="surnames" className="transaction-table">
             <thead><tr><th>HỌ</th><th>NGUỒN</th><th>NGƯỜI THÊM</th><th>NGÀY THÊM</th><th /></tr></thead>
             <tbody>
               {shown.length === 0 && <tr><td className="empty-table" colSpan={5}>Không có họ nào khớp.</td></tr>}
@@ -97,7 +98,7 @@ export function SurnamesPanel({ rows, onChange, onClose }: { rows: SurnameRow[];
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SheetTable>
         </div>
       </section>
     </div>

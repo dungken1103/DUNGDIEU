@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, KeyRound, KeySquare, LogOut, ScrollText, ShieldCheck, Users } from 'lucide-react';
+import { ChevronDown, KeyRound, KeySquare, LogOut, Puzzle, ToggleRight, ScrollText, ShieldCheck, Users } from 'lucide-react';
+import { ExtensionsPanel } from '../admin/ExtensionsPanel';
 
 interface UserMenuProps {
   name: string;
@@ -13,12 +14,16 @@ interface UserMenuProps {
   onAudit: () => void;
   /** Quản lý API key Gemini (chỉ admin). */
   onKeys: () => void;
+  /** Bảng bật / tắt giao diện từng tính năng (chỉ admin). */
+  onFeatures?: () => void;
   onLogout: () => void;
 }
 
 /** Nút tài khoản ở góc phải header: gom Tài khoản / Người dùng / Nhật ký / Đăng xuất vào một menu. */
-export function UserMenu({ name, email, isAdmin, isStaff, onAccess, onAccount, onUsers, onAudit, onKeys, onLogout }: UserMenuProps) {
+export function UserMenu({ name, email, isAdmin, isStaff, onAccess, onAccount, onUsers, onAudit, onKeys, onFeatures, onLogout }: UserMenuProps) {
   const [open, setOpen] = useState(false);
+  // Menu dùng ở cả trang chủ lẫn trang công cụ nên tự mở bảng này, khỏi nối qua từng trang.
+  const [extensions, setExtensions] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -61,6 +66,8 @@ export function UserMenu({ name, email, isAdmin, isStaff, onAccess, onAccount, o
               {item(<ShieldCheck size={15} />, 'Phân quyền công ty', onAccess)}
               {isAdmin && item(<Users size={15} />, 'Người dùng', onUsers)}
               {isAdmin && item(<KeySquare size={15} />, 'API key Gemini', onKeys)}
+              {isAdmin && onFeatures && item(<ToggleRight size={15} />, 'Tính năng', onFeatures)}
+              {isAdmin && item(<Puzzle size={15} />, 'Tiện ích trình duyệt', () => setExtensions(true))}
               {isAdmin && item(<ScrollText size={15} />, 'Nhật ký thao tác', onAudit)}
             </>
           )}
@@ -68,6 +75,7 @@ export function UserMenu({ name, email, isAdmin, isStaff, onAccess, onAccount, o
           {item(<LogOut size={15} />, 'Đăng xuất', onLogout, true)}
         </div>
       )}
+      {extensions && <ExtensionsPanel onClose={() => setExtensions(false)} />}
     </div>
   );
 }

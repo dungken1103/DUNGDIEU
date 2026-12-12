@@ -2,40 +2,80 @@ import type { Transaction } from '../../types/transaction';
 import { directionOf } from './accounting';
 import { normalizeText } from '../core/text';
 
-/** Nhóm "Phân loại GD" theo file mẫu Sao_ke_tai_khoan (giữ đúng thứ tự trong danh sách chọn của mẫu). */
-export const CATEGORIES = [
-  'Chi chuyển khoản khác',
-  'Chi phí văn phòng / Vận hành',
-  'Lãi tiền gửi / Hoàn lãi',
-  'Phí ngân hàng',
-  'Thanh toán hãng / Báo cáo bán vé',
-  'Thu chuyển khoản khác',
-  'Thu tiền vé / Đại lý / Công nợ',
-  'Tạm ứng / Chi nội bộ',
+/** Loại thu / loại chi theo danh sách chọn của phần mềm kế toán (giữ đúng tên và thứ tự). */
+export const RECEIPT_CATEGORIES = [
+  '1. Thu tiền khách hàng',
+  '2. Thu hoàn ứng nhân viên',
+  '3. Thu lãi đầu tư tài chính',
+  '4. Thu tiền vay qua ngân hàng',
+  '5. Thu hoàn thuế GTGT',
+  '6. Thu khác',
 ] as const;
+
+export const PAYMENT_CATEGORIES = [
+  '1. Trả tiền nhà cung cấp',
+  '2. Trả gốc vay',
+  '3. Trả lãi vay',
+  '4. Tạm ứng cho nhân viên',
+  '5. Chi mua ngoài có hóa đơn',
+  '6. Chi khác',
+  '7. Phí ngân hàng',
+] as const;
+
+export const CATEGORIES = [...RECEIPT_CATEGORIES, ...PAYMENT_CATEGORIES] as const;
 
 export type Category = (typeof CATEGORIES)[number];
 
+export const categoriesFor = (direction: 'IN' | 'OUT'): readonly Category[] =>
+  direction === 'IN' ? RECEIPT_CATEGORIES : PAYMENT_CATEGORIES;
+
 // Từ khóa so trên diễn giải đã bỏ dấu, viết hoa. Diễn giải ngân hàng hay gõ sai (noo, intet, xve) nên giữ cả biến thể.
 const INTEREST = /\bINTEREST\b|\bLAI TIEN GUI\b|\bTRA LAI TIEN\b|\bHOAN LAI\b/;
-const BANK_FEE = /\bPHI (IN SAO KE|QUAN LY|DICH VU|SMS|CHUYEN|DUY TRI|THUONG NIEN)|\bSMS BANKING\b|\bFEE\b|\bCHARGE\b|\bVAT PHI\b/;
-const AIRLINE = /\bN[OA]?O?P (TIEN )?(VJ|VIETJET|BAMBOO|BANBOO|VNA|VN AIRLINES?|VIETRAVEL AIRLINES?|PACIFIC)\b|\bNOO (VJ|VIETJET)\b|\bMDL ?\d|\bFCVN\b|\bBAO CAO (BAN VE|KY)\b|\bKY BAO CAO\b|\bTHUONG VJ\b/;
+const BANK_FEE = /\bPHI QLTK\b|\bPHI (IN SAO KE|QUAN LY|DICH VU|SMS|CHUYEN|DUY TRI|THUONG NIEN)|\bSMS BANKING\b|\bFEE\b|\bCHARGE\b|\bVAT PHI\b/;
 const ADVANCE = /\bTAM UNG\b|\bUNG (TIEN|LUONG)\b|\bMUON\b|\bLUONG\b/;
-const OFFICE = /\bRAM GIAY\b|\bMUC MAY IN\b|\bVAN PHONG PHAM\b|\bINTERNET\b|\bINTET\b|\bDT T\d|\bDIEN THOAI\b|\bDKKD\b|\bTIEP KHACH|\bTHUE VAN PHONG\b|\bTIEN NHA\b/;
-const TICKET = /\bVE MAY BAY\b|\bVE MB\b|\bTIEN VE\b|\bMUA VE\b|\bTT VE\b|\b(THANH TOAN|TT) TIEN VE\b|^.*\bVE\b.*\bTHANG\b|\bDL ?\d{2,3}\b|\bDAI LY\b|\bCONG NO\b|\bHOAN TRA (DL|NA)\b/;
+const ADVANCE_REFUND = /\bHOAN (TAM )?UNG\b|\bTRA (TAM )?UNG\b|\bNOP LAI TAM UNG\b/;
+const LOAN_IN = /\bGIAI NGAN\b|\bNHAN TIEN VAY\b|\bVAY VON\b/;
+const LOAN_INTEREST_OUT = /\bTRA LAI (VAY|NGAN HANG|KHE UOC)\b|\bLAI VAY\b|\bTHU LAI\b|\bLAI KHE UOC\b/;
+const LOAN_PRINCIPAL_OUT = /\bTRA (NO )?(GOC|VAY)\b|\bTAT TOAN\b|\bTRA NO NGAN HANG\b/;
+const VAT_REFUND = /\bHOAN THUE\b|\bKBNN HOAN\b/;
+const BUY_INVOICE = /\bRAM GIAY\b|\bMUC MAY IN\b|\bVAN PHONG PHAM\b|\bINTERNET\b|\bINTET\b|\bDT T\d|\bDIEN THOAI\b|\bDKKD\b|\bTIEP KHACH|\bTHUE VAN PHONG\b|\bTIEN NHA\b|\bHOA DON\b|\bHD ?\d+/;
 
-/** Gợi ý nhóm theo từ khóa; người dùng sửa được từng dòng ở bảng giao dịch. */
+/** Gợi ý loại thu / chi theo từ khóa; người dùng sửa được từng dòng ở bảng giao dịch. */
 export function suggestCategory(transaction: Transaction): Category {
   const text = normalizeText(transaction.description);
-  const out = directionOf(transaction) === 'OUT';
-  if (INTEREST.test(text)) return 'Lãi tiền gửi / Hoàn lãi';
-  if (out && BANK_FEE.test(text)) return 'Phí ngân hàng';
-  if (out && AIRLINE.test(text)) return 'Thanh toán hãng / Báo cáo bán vé';
-  if (out && ADVANCE.test(text)) return 'Tạm ứng / Chi nội bộ';
-  if (out && OFFICE.test(text)) return 'Chi phí văn phòng / Vận hành';
-  if (TICKET.test(text)) return 'Thu tiền vé / Đại lý / Công nợ';
-  return out ? 'Chi chuyển khoản khác' : 'Thu chuyển khoản khác';
+  if (directionOf(transaction) === 'IN') {
+    if (INTEREST.test(text)) return RECEIPT_CATEGORIES[2];
+    if (VAT_REFUND.test(text)) return RECEIPT_CATEGORIES[4];
+    if (LOAN_IN.test(text)) return RECEIPT_CATEGORIES[3];
+    if (ADVANCE_REFUND.test(text)) return RECEIPT_CATEGORIES[1];
+    return RECEIPT_CATEGORIES[0];
+  }
+  if (BANK_FEE.test(text)) return PAYMENT_CATEGORIES[6];
+  if (LOAN_INTEREST_OUT.test(text)) return PAYMENT_CATEGORIES[2];
+  if (LOAN_PRINCIPAL_OUT.test(text)) return PAYMENT_CATEGORIES[1];
+  if (ADVANCE.test(text)) return PAYMENT_CATEGORIES[3];
+  if (BUY_INVOICE.test(text)) return PAYMENT_CATEGORIES[4];
+  return PAYMENT_CATEGORIES[0];
 }
 
+/** Loại đã chọn nếu còn nằm trong danh sách đúng chiều tiền; không (kể cả tên loại cũ đã lưu) → gợi ý lại. */
 export const categoryOf = (transaction: Transaction): Category =>
-  (CATEGORIES as readonly string[]).includes(transaction.category || '') ? (transaction.category as Category) : suggestCategory(transaction);
+  (categoriesFor(directionOf(transaction)) as readonly string[]).includes(transaction.category || '')
+    ? (transaction.category as Category)
+    : suggestCategory(transaction);
+
+/** TK đối ứng tự điền theo loại (phía kia là TK ngân hàng). Loại không có trong bảng → người dùng tự nhập. */
+const COUNTER_ACCOUNT: Record<string, string> = {
+  [RECEIPT_CATEGORIES[0]]: '131',
+  [RECEIPT_CATEGORIES[2]]: '515',
+  [RECEIPT_CATEGORIES[3]]: '341',
+  [PAYMENT_CATEGORIES[0]]: '331',
+  [PAYMENT_CATEGORIES[1]]: '341',
+  [PAYMENT_CATEGORIES[2]]: '635',
+  [PAYMENT_CATEGORIES[6]]: '6422',
+};
+
+export const counterAccountOf = (category: string) => COUNTER_ACCOUNT[category] || '';
+
+/** Lãi đầu tư (thu) và phí ngân hàng (chi): cột "Tên người / công ty" hiện tên ngân hàng xuất sao kê. */
+export const usesSourceBankName = (category: string) => category === RECEIPT_CATEGORIES[2] || category === PAYMENT_CATEGORIES[6];

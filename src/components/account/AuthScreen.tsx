@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import { Clock, Landmark, LogOut } from 'lucide-react';
+import { Clock, LogOut } from 'lucide-react';
+import { BrandLogo } from '../BrandLogo';
 import { api, errorMessage } from '../../lib/core/api';
 import { useAuth, type User } from '../../lib/core/auth';
 import { PasswordInput } from './PasswordInput';
@@ -37,8 +38,8 @@ export function LoginScreen() {
     <main className="auth-page">
       <section className="card auth-card">
         <div className="flex items-center gap-3">
-          <div className="brand-mark"><Landmark size={21} /></div>
-          <div><div className="font-bold tracking-tight text-slate-900">Sổ Sách</div><div className="text-xs text-slate-500">Bank statement assistant</div></div>
+          <div className="brand-mark"><BrandLogo size={32} /></div>
+          <div><div className="font-bold tracking-tight text-slate-900">Dịch vụ kế toán</div><div className="text-xs text-slate-500">Công cụ kế toán nội bộ</div></div>
         </div>
 
         <div className="tab-switch mt-6 w-full">

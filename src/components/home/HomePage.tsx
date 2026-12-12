@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, FileSpreadsheet, IdCard, Landmark, ReceiptText, RefreshCw } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
+import { CompareIcon, IdCardIcon, InvoiceIcon, StatementIcon, SyncIcon, WaveIcon } from './ModuleIcons';
+import { BrandLogo } from '../BrandLogo';
 import { api, errorMessage } from '../../lib/core/api';
 import { useAuth } from '../../lib/core/auth';
 import { AccountPanel } from '../account/AccountPanel';
 import { KeysManagePanel } from '../admin/KeysPanel';
 import { AuditPanel } from '../admin/AuditPanel';
 import { UserMenu } from '../account/UserMenu';
+import { FeaturesPanel } from '../admin/FeaturesPanel';
 import { UsersPanel } from '../admin/UsersPanel';
 import { CompanyAccessPanel } from '../company/CompanyAccessPanel';
 
-export type ModuleId = 'statement' | 'invoices' | 'invoiceSync' | 'labor';
+export type ModuleId = 'statement' | 'invoices' | 'invoiceSync' | 'labor' | 'compare';
 
 interface Tile {
   id: ModuleId;
@@ -27,7 +30,7 @@ const TILES: Tile[] = [
     title: 'Sao kê ngân hàng → Phiếu thu, chi MISA',
     description: 'Bóc tách sao kê (PDF, ảnh, Excel), đối chiếu số dư, ghép sổ bán / mua hàng và xuất file import.',
     features: ['Đọc sao kê PDF / ảnh bằng AI, Excel đọc thẳng', 'Gộp nhiều kỳ, sắp theo ngày', 'Ghép đối tượng theo sổ bán / mua hàng', 'Xuất Phiếu thu / chi tiền gửi, tiền mặt'],
-    icon: <FileSpreadsheet size={26} />,
+    icon: <StatementIcon />,
     ready: true,
   },
   {
@@ -41,7 +44,7 @@ const TILES: Tile[] = [
       'Kiểm tra ngày lập – ngày ký – ngày cấp mã',
       'Thống kê hóa đơn điều chỉnh, thay thế, hủy',
     ],
-    icon: <ReceiptText size={26} />,
+    icon: <InvoiceIcon />,
     ready: true,
   },
   {
@@ -54,7 +57,7 @@ const TILES: Tile[] = [
       'Mua vào / bán ra / cả hai theo khoảng ngày',
       'Cần cài tiện ích extension-sync (bản thử)',
     ],
-    icon: <RefreshCw size={26} />,
+    icon: <SyncIcon />,
     ready: true,
     beta: true,
   },
@@ -68,18 +71,33 @@ const TILES: Tile[] = [
       'Họ tên, CCCD, địa chỉ, ngày sinh, nơi cấp, ngày cấp',
       'Sửa trên bảng rồi tải Excel theo mẫu',
     ],
-    icon: <IdCard size={26} />,
+    icon: <IdCardIcon />,
     ready: true,
     beta: true,
+  },
+  {
+    id: 'compare',
+    title: 'So sánh file hóa đơn',
+    description: 'Đưa các file hóa đơn (cổng thuế hôm trước, hôm nay, bảng kê MISA) vào để biết lệch ở đâu.',
+    features: [
+      'So theo ký hiệu, số hóa đơn, ngày, tổng tiền',
+      'Chỉ ra hóa đơn thiếu, lệch tiền, lệch ngày',
+      'Tự tách trang tính, chia bán ra / mua vào',
+      'Tải bảng kết quả ra Excel',
+    ],
+    icon: <CompareIcon />,
+    ready: true,
   },
 ];
 
 /** Trang chủ: các ô chức năng của công cụ. */
 export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
   const { user, isAdmin, isStaff, logout } = useAuth();
-  const [panel, setPanel] = useState<'account' | 'users' | 'audit' | 'access' | 'keys' | null>(null);
+  const [panel, setPanel] = useState<'account' | 'users' | 'audit' | 'access' | 'keys' | 'features' | null>(null);
   /** null = chưa tải xong: chưa hiện card nào để card đang ẩn không nháy lên. */
   const [visible, setVisible] = useState<Partial<Record<ModuleId, boolean>> | null>(null);
+  /** Card nào hiện trên trang chủ của admin (menu Tính năng); null = chưa tải xong. */
+  const [adminShown, setAdminShown] = useState<Record<string, boolean> | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -93,6 +111,11 @@ export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
       });
   }, []);
 
+  useEffect(() => {
+    if (!isAdmin) return;
+    api.get<Record<string, boolean>>('/features/admin').then(({ data }) => setAdminShown(data)).catch(() => setAdminShown({}));
+  }, [isAdmin]);
+
   const toggle = async (id: ModuleId, next: boolean) => {
     setSaving(true);
     setError('');
@@ -105,15 +128,15 @@ export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
     }
   };
 
-  const tiles = visible ? TILES.filter((tile) => isAdmin || visible[tile.id]) : [];
+  const tiles = visible && (!isAdmin || adminShown) ? TILES.filter((tile) => (isAdmin ? adminShown?.[tile.id] !== false : visible[tile.id])) : [];
 
   return (
     <main className="min-h-screen pb-12">
       <header className="app-header">
         <div className="page-wide flex items-center justify-between gap-4 py-2.5">
           <div className="flex items-center gap-3">
-            <div className="brand-mark"><Landmark size={20} /></div>
-            <div className="font-bold tracking-tight text-slate-900">Sổ Sách <span className="font-normal text-slate-400">· Công cụ kế toán</span></div>
+            <div className="brand-mark"><BrandLogo /></div>
+            <div className="font-bold tracking-tight text-slate-900">Dịch vụ kế toán <span className="font-normal text-slate-400">· Công cụ kế toán</span></div>
           </div>
           <UserMenu
             name={user?.name || ''}
@@ -125,13 +148,14 @@ export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
             onUsers={() => setPanel('users')}
             onAudit={() => setPanel('audit')}
             onKeys={() => setPanel('keys')}
+            onFeatures={() => setPanel('features')}
             onLogout={() => void logout()}
           />
         </div>
       </header>
 
       <div className="mx-auto max-w-7xl px-4 pt-8 sm:px-6 lg:px-8">
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">Xin chào{user?.name ? `, ${user.name}` : ''} 👋</h1>
+        <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight text-slate-900">Xin chào{user?.name ? `, ${user.name}` : ''} <WaveIcon /></h1>
         <p className="muted mt-1">Chọn chức năng để bắt đầu.</p>
 
         {error && <div className="error-banner mt-4">{error}</div>}
@@ -183,6 +207,7 @@ export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
       {panel === 'users' && isAdmin && <UsersPanel onClose={() => setPanel(null)} />}
       {panel === 'audit' && isAdmin && <AuditPanel onClose={() => setPanel(null)} />}
       {panel === 'keys' && isAdmin && <KeysManagePanel onClose={() => setPanel(null)} />}
+      {panel === 'features' && isAdmin && <FeaturesPanel features={TILES.map((tile) => ({ id: tile.id, title: tile.title }))} onClose={() => setPanel(null)} onChanged={setAdminShown} />}
       {panel === 'access' && isStaff && <CompanyAccessPanel onClose={() => setPanel(null)} />}
     </main>
   );

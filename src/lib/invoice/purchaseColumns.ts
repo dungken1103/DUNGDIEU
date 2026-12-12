@@ -66,17 +66,26 @@ export const SUMMARY_COLUMNS: PurchaseColumn[] = [
   a('debitAccount', 'TK Nợ'), a('creditAccount', 'TK Có'),
 ];
 
-/** Hóa đơn bán ra — AMIS "Bán hàng đa tiền tệ" (khớp backend/src/export/sales-template.ts; các cột bỏ trống không hiện trên web). */
-export const SALES_AMIS_COLUMNS: PurchaseColumn[] = [
-  t('paymentMethod', 'Phương thức thanh toán'), t('withStockOut', 'Kiêm phiếu xuất kho'), t('withInvoice', 'Lập kèm hóa đơn'), t('invoiceMade', 'Đã lập hóa đơn'),
+/** Hóa đơn bán ra — tab theo mẫu từng phần mềm (khớp backend/src/export/sales-template.ts; các cột bỏ trống không hiện trên web). */
+const SALES_HEAD: PurchaseColumn[] = [
   d('postingDate', 'Ngày hạch toán (*)'), d('documentDate', 'Ngày chứng từ (*)'), t('voucherNo', 'Số chứng từ (*)'), t('stockOutNo', 'Số phiếu xuất'),
   t('invoiceTemplate', 'Mẫu số HĐ'), t('invoiceSeries', 'Ký hiệu HĐ'), t('invoiceNo', 'Số hóa đơn'), d('invoiceDate', 'Ngày hóa đơn'),
-  t('customerCode', 'Khách hàng'), t('address', 'Địa chỉ'), t('taxCode', 'Mã số thuế'), t('description', 'Diễn giải/Lý do nộp'), t('stockReason', 'Lý do xuất'),
-  t('currency', 'Loại tiền'), m('exchangeRate', 'Tỷ giá'), t('itemCode', 'Mã hàng (*)'), t('itemName', 'Tên hàng'), t('promotion', 'Hàng khuyến mại'),
+  t('customerCode', 'Mã khách hàng'), t('customerName', 'Tên khách hàng'), t('address', 'Địa chỉ'), t('taxCode', 'Mã số thuế'),
+  t('description', 'Diễn giải/Lý do nộp'), t('stockReason', 'Lý do xuất'),
+];
+const SALES_TAIL: PurchaseColumn[] = [
   a('debitAccount', 'TK Tiền/Chi phí/Nợ (*)'), a('creditAccount', 'TK Doanh thu/Có (*)'), t('unit', 'ĐVT'), m('quantity', 'Số lượng'), m('unitPrice', 'Đơn giá'),
-  m('amount', 'Thành tiền'), m('amountConverted', 'Thành tiền quy đổi'), m('discountRate', 'Tỷ lệ CK (%)'), m('discount', 'Tiền chiết khấu'),
-  m('discountConverted', 'Tiền chiết khấu quy đổi'), a('discountAccount', 'TK chiết khấu'), m('vatRate', '% thuế GTGT'), m('vatAmount', 'Tiền thuế GTGT'),
-  m('vatConverted', 'Tiền thuế GTGT quy đổi'), a('vatAccount', 'TK thuế GTGT'), t('warehouse', 'Mã kho'), a('costAccount', 'TK giá vốn'), a('stockAccount', 'TK Kho'),
+  m('amount', 'Thành tiền'), m('discountRate', 'Tỷ lệ CK (%)'), m('discount', 'Tiền chiết khấu'), a('discountAccount', 'TK chiết khấu'),
+  t('vatRate', '% thuế GTGT'), m('otherTaxRate', '% thuế suất KHAC'), m('vatAmount', 'Tiền thuế GTGT'), a('vatAccount', 'TK thuế GTGT'),
+  t('warehouse', 'Mã kho'), a('costAccount', 'TK giá vốn'), a('stockAccount', 'TK Kho'),
+];
+const SALES_ITEM: PurchaseColumn[] = [t('itemCode', 'Mã hàng'), t('itemName', 'Tên hàng'), t('promotion', 'Hàng khuyến mại')];
+const SALES_KIND: PurchaseColumn[] = [t('saleType', 'Hình thức bán hàng'), t('paymentMethod', 'Phương thức thanh toán'), t('withStockOut', 'Kiêm phiếu xuất kho'), t('withInvoice', 'Lập kèm hóa đơn')];
+export const SALES_ASP_COLUMNS: PurchaseColumn[] = [...SALES_KIND, t('cashRegister', 'Hóa đơn từ máy tính tiền'), t('invoiceMade', 'Đã lập hóa đơn'), ...SALES_HEAD, ...SALES_ITEM, ...SALES_TAIL];
+export const SALES_AMIS_COLUMNS: PurchaseColumn[] = [...SALES_KIND, t('invoiceMade', 'Đã lập hóa đơn'), ...SALES_HEAD, ...SALES_ITEM, ...SALES_TAIL];
+export const SALES_SME_COLUMNS: PurchaseColumn[] = [
+  ...SALES_KIND, t('invoiceMade', 'Đã lập hóa đơn'), ...SALES_HEAD, t('currency', 'Loại tiền'), m('exchangeRate', 'Tỷ giá'), ...SALES_ITEM, ...SALES_TAIL,
+  m('amountConverted', 'Thành tiền quy đổi'), m('discountConverted', 'Tiền chiết khấu quy đổi'), m('vatConverted', 'Tiền thuế GTGT quy đổi'),
 ];
 
 export const SALES_DETAIL_COLUMNS: PurchaseColumn[] = [

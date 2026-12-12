@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, Eye, Filter } from 'lucide-react';
 import { ExpandableText } from '../common/ExpandableText';
 import type { Accounting, Company, Invoice, ObjectStatus, TableMode, Transaction, VoucherType } from '../../types/transaction';
-import { CASH_ACCOUNT, directionOf, emptyAccounting, objectReason } from '../../lib/statement/accounting';
-import { CATEGORIES, categoryOf, suggestCategory } from '../../lib/statement/categories';
+import { CASH_ACCOUNT, applyCategory, directionOf, emptyAccounting, objectReason } from '../../lib/statement/accounting';
+import { categoriesFor, categoryOf, suggestCategory, usesSourceBankName } from '../../lib/statement/categories';
 import { invoiceLabel } from '../../lib/invoice/invoices';
 import { buildCatalogIndex, extractAllNames } from '../../lib/statement/objects';
 import { voucherTypeOf } from '../../lib/invoice/vouchers';
@@ -11,11 +11,14 @@ import { fieldLabel, type RowCheck } from '../../lib/statement/reconcile';
 import { formatMoney, matchesSearch } from '../../lib/core/text';
 import { SearchInput } from '../common/SearchInput';
 import { ExcelFilterCell, ExcelFilterStatus } from '../common/ExcelFilter';
+import { SheetTable } from '../common/SheetTable';
 import { useExcelFilter } from '../../lib/core/excelFilter';
 
 interface TransactionTableProps {
   transactions: Transaction[];
   fileNames: Map<number, string>;
+  /** Tên ngân hàng xuất từng tệp sao kê (theo số thứ tự tệp). */
+  bankNames: Map<number, string>;
   checks: Map<string, RowCheck>;
   voucherNos: Map<string, string>;
   invoicesById: Map<string, Invoice>;
@@ -72,6 +75,7 @@ type TextField = 'transactionDate' | 'documentNo' | 'description';
 export function TransactionTable({
   transactions,
   fileNames,
+  bankNames,
   checks,
   voucherNos,
   invoicesById,
@@ -97,9 +101,11 @@ export function TransactionTable({
 
   const sttById = useMemo(() => new Map(transactions.map((item, index) => [item.id, index + 1])), [transactions]);
   // Mọi tên người / công ty trong diễn giải (không phụ thuộc đã chọn công ty hay chưa).
+  const sourceBankOf = (item: Transaction) => (!item.nameOverride && usesSourceBankName(categoryOf(item)) ? bankNames.get(item.sourceFileIndex) || '' : '');
   const namesById = useMemo(
-    () => new Map(transactions.map((item) => [item.id, item.nameOverride ? item.nameOverride.split(/\n+|;/).map((name) => name.trim()).filter(Boolean) : item.beneficiary ? [item.beneficiary, ...extractAllNames(item.description, ownNames).filter((name) => name.trim().toLowerCase() !== item.beneficiary!.trim().toLowerCase())] : extractAllNames(item.description, ownNames)])),
-    [transactions, ownNames],
+    () => new Map(transactions.map((item) => [item.id, sourceBankOf(item) ? [sourceBankOf(item)] : item.nameOverride ? item.nameOverride.split(/\n+|;/).map((name) => name.trim()).filter(Boolean) : item.beneficiary ? [item.beneficiary, ...extractAllNames(item.description, ownNames).filter((name) => name.trim().toLowerCase() !== item.beneficiary!.trim().toLowerCase())] : extractAllNames(item.description, ownNames)])),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [transactions, ownNames, bankNames],
   );
   // Sao kê có cột "Tài khoản đối ứng" (ít nhất 1 dòng có số / tên bên kia) → hiện thêm cột "TK đối ứng".
   const hasBeneficiary = useMemo(() => transactions.some((item) => item.beneficiary), [transactions]);
@@ -222,7 +228,35 @@ export function TransactionTable({
 
   /** Chọn lại đúng nhóm gợi ý thì bỏ ghi đè, để sửa diễn giải sau này vẫn gợi ý lại được. */
   const updateCategory = (id: string, value: string) =>
-    replace(id, (item) => ({ ...item, category: value === suggestCategory(item) ? undefined : value }));
+    replace(id, (item) => {
+      const changed = { ...item, category: value === suggestCategory(item) ? undefined : value };
+      return company ? applyCategory(changed, company) : changed;
+    });
+
+  /** Chèn một dòng nhập tay cạnh dòng đang chọn (cùng ngày, cùng tệp / trang); bỏ lọc để thấy dòng mới. */
+  const insertRow = (id: string, where: 'above' | 'below') => {
+    const index = transactions.findIndex((item) => item.id === id);
+    if (index < 0) return;
+    const near = transactions[index];
+    const at = index + (where === 'below' ? 1 : 0);
+    const blank: Transaction = {
+      id: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      transactionDate: near.transactionDate, documentNo: '', description: '', debitAmount: 0, creditAmount: 0, balance: null,
+      pageNumber: near.pageNumber, sourceFileIndex: near.sourceFileIndex, uncertainFields: [], edited: true, accounting: emptyAccounting(),
+    };
+    setReviewFilter('ALL');
+    setAccountingFilter('ALL');
+    setQuery('');
+    if (excel.activeCount || excel.sort) excel.clear();
+    onChange([...transactions.slice(0, at), blank, ...transactions.slice(at)]);
+    // Đợi hiệu ứng đưa về trang đầu (do đổi bộ lọc) chạy xong rồi mới tới trang của dòng mới.
+    setTimeout(() => setPage(Math.floor(at / PAGE_SIZE)), 0);
+  };
+  const removeRow = (id: string) => {
+    if (!window.confirm(`Xóa dòng ${sttById.get(id)} khỏi danh sách giao dịch?`)) return;
+    onChange(transactions.filter((item) => item.id !== id).map((item) => (item.duplicateOf === id ? { ...item, duplicateOf: undefined } : item)));
+  };
+  const rowActions = { insert: insertRow, remove: removeRow };
 
   const confirmRow = (id: string) => replace(id, (item) => ({ ...item, confirmed: true }));
 
@@ -386,7 +420,7 @@ export function TransactionTable({
 
       <div className="table-scroll">
         {mode === 'REVIEW' ? (
-          <table className="transaction-table">
+          <SheetTable sheet="statement-review" rowActions={rowActions} className="transaction-table">
             <thead>
               <tr>
                 <th>STT</th><th>Ngày</th><th>Số CT</th><th>Diễn giải</th><th>Tên người / công ty</th>{hasBeneficiary && <th title="Lấy từ file lệnh chuyển tiền (Transfer…list)">Người thụ hưởng</th>}{hasCounter && <th title="Tên và số tài khoản của bên kia, in trong cột đối ứng của sao kê">TK đối ứng</th>}<th>Phân loại</th><th className="text-right">Ghi nợ (chi)</th><th className="text-right">Ghi có (thu)</th><th className="text-right">Số dư</th><th>Nguồn</th><th />
@@ -409,7 +443,7 @@ export function TransactionTable({
                       ? 'row-uncertain'
                       : '';
                 return (
-                  <tr className={`${rowClass} ${transaction.duplicateOf ? 'row-excluded' : ''} ${focusId === transaction.id ? 'row-focus' : ''}`} key={transaction.id} id={`row-${transaction.id}`}>
+                  <tr className={`${rowClass} ${transaction.duplicateOf ? 'row-excluded' : ''} ${focusId === transaction.id ? 'row-focus' : ''}`} key={transaction.id} id={`row-${transaction.id}`} data-row={transaction.id}>
                     <td className="text-slate-400">{sttById.get(transaction.id)}{duplicateBadge(transaction)}{transaction.feeOf && <span className="badge badge-neutral ml-1" title="Phí chuyển tiền tách từ giao dịch ở dòng trên (theo file lệnh chuyển tiền)">Phí</span>}</td>
                     <td><Editable highlight={uncertain.has('transactionDate')} value={transaction.transactionDate} onChange={(value) => updateText(transaction.id, 'transactionDate', value)} /></td>
                     <td><Editable highlight={uncertain.has('documentNo')} value={transaction.documentNo} onChange={(value) => updateText(transaction.id, 'documentNo', value)} /></td>
@@ -419,7 +453,7 @@ export function TransactionTable({
                     {hasCounter && <td className="max-w-48"><CounterCell transaction={transaction} /></td>}
                     <td className="min-w-40">
                       <select className="cell-select" value={categoryOf(transaction)} onChange={(event) => updateCategory(transaction.id, event.target.value)}>
-                        {CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}
+                        {categoriesFor(directionOf(transaction)).map((category) => <option key={category} value={category}>{category}</option>)}
                       </select>
                     </td>
                     <td><Editable numeric highlight={uncertain.has('debitAmount')} value={transaction.debitAmount} onChange={(value) => updateAmount(transaction.id, 'debitAmount', value)} align="right" /></td>
@@ -451,9 +485,9 @@ export function TransactionTable({
               })}
               {!pageRows.length && <tr><td className="empty-table" colSpan={11 + (hasCounter ? 1 : 0) + (hasBeneficiary ? 1 : 0)}>Không có giao dịch phù hợp với bộ lọc.</td></tr>}
             </tbody>
-          </table>
+          </SheetTable>
         ) : (
-          <table className="transaction-table accounting-table">
+          <SheetTable sheet="statement-accounting" rowActions={rowActions} className="transaction-table accounting-table">
             <thead>
               <tr>
                 <th>STT</th><th>Ngày</th><th>Diễn giải</th><th>Tên người / công ty</th>{hasBeneficiary && <th title="Lấy từ file lệnh chuyển tiền (Transfer…list)">Người thụ hưởng</th>}{hasCounter && <th title="Tên và số tài khoản của bên kia, in trong cột đối ứng của sao kê">TK đối ứng</th>}<th className="text-right">Thu</th><th className="text-right">Chi</th><th>Đối tượng</th><th title={company?.settings.dayAmountColumnMode === 'ALL' ? 'Tất cả hóa đơn trùng tiền + ngày trong hạn (tham khảo)' : 'Hóa đơn cùng số tiền, lệch ngày trong hạn (đã lọc)'}>Khớp sổ bán hàng{company?.settings.dayAmountColumnMode === 'ALL' ? ' (tất cả)' : ''}</th><th>TK Nợ</th><th>TK Có</th><th>Diễn giải lý do</th><th>Hóa đơn</th><th>Số CT</th><th>Loại phiếu</th>
@@ -471,7 +505,7 @@ export function TransactionTable({
                 const missing = !accounting?.excluded && !transaction.duplicateOf && (!accounting?.debitAccount || !accounting?.creditAccount);
                 const invoices = (accounting?.invoiceIds || []).map((id) => invoicesById.get(id)).filter((item): item is Invoice => !!item);
                 return (
-                  <tr className={`${missing ? 'row-uncertain' : ''} ${accounting?.excluded || transaction.duplicateOf ? 'row-excluded' : ''} ${focusId === transaction.id ? 'row-focus' : ''}`} key={transaction.id} id={`row-${transaction.id}`}>
+                  <tr className={`${missing ? 'row-uncertain' : ''} ${accounting?.excluded || transaction.duplicateOf ? 'row-excluded' : ''} ${focusId === transaction.id ? 'row-focus' : ''}`} key={transaction.id} id={`row-${transaction.id}`} data-row={transaction.id}>
                     <td className="text-slate-400">{sttById.get(transaction.id)}{duplicateBadge(transaction)}{transaction.feeOf && <span className="badge badge-neutral ml-1" title="Phí chuyển tiền tách từ giao dịch ở dòng trên (theo file lệnh chuyển tiền)">Phí</span>}</td>
                     <td className="whitespace-nowrap">{transaction.transactionDate}</td>
                     <td className="min-w-60 max-w-72 2xl:max-w-[30rem]">
@@ -488,7 +522,8 @@ export function TransactionTable({
                     <td className="min-w-40 max-w-56">
                       {accounting && (
                         <>
-                          {accounting.objectStatus === 'AMBIGUOUS' && !accounting.objectCode ? (
+                          {/* Nhiều mã cùng khớp: chọn nhanh trong gợi ý, hoặc gõ tay mã khác ở ô bên dưới. */}
+                          {accounting.objectStatus === 'AMBIGUOUS' && !accounting.objectCode && (
                             <select
                               className="cell-select"
                               value=""
@@ -501,12 +536,11 @@ export function TransactionTable({
                             >
                               <option value="">Chọn đối tượng…</option>
                               {accounting.candidates.map((code) => (
-                                <option key={code} value={code}>{code}</option>
+                                <option key={code} value={code}>{code}{catalog.byCode.get(code.toUpperCase()) ? ` — ${catalog.byCode.get(code.toUpperCase())!.name}` : ''}</option>
                               ))}
                             </select>
-                          ) : (
-                            <Editable value={accounting.objectCode} list="object-codes" placeholder="Nhập mã" onChange={(value) => setObjectCode(transaction.id, value)} />
                           )}
+                          <Editable value={accounting.objectCode} list="object-codes" placeholder={accounting.objectStatus === 'AMBIGUOUS' ? 'hoặc nhập mã khác' : 'Nhập mã'} onChange={(value) => setObjectCode(transaction.id, value)} />
                           <span className={`badge ${statusClass}`} title={accounting.ledgerRef}>{statusLabel}</span>
                           {accounting.exportName && <ExpandableText className="text-[10px] font-semibold text-emerald-700" prefix="Tên trong sổ: " text={accounting.exportName} />}
                           {accounting.ledgerRef && <ExpandableText className="text-[10px] text-slate-500" text={accounting.ledgerRef} />}
@@ -565,7 +599,7 @@ export function TransactionTable({
               })}
               {!pageRows.length && <tr><td className="empty-table" colSpan={14 + (hasCounter ? 1 : 0) + (hasBeneficiary ? 1 : 0)}>Không có giao dịch phù hợp với bộ lọc.</td></tr>}
             </tbody>
-          </table>
+          </SheetTable>
         )}
       </div>
       <div className="table-footer flex items-center justify-between gap-2">

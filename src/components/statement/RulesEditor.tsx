@@ -7,6 +7,7 @@ import { SearchInput } from '../common/SearchInput';
 import { ExcelFilterCell, ExcelFilterStatus } from '../common/ExcelFilter';
 import { useExcelFilter } from '../../lib/core/excelFilter';
 import type { AccountingRule, Transaction } from '../../types/transaction';
+import { SheetTable } from '../common/SheetTable';
 import { newId } from '../../lib/core/id';
 
 interface RulesEditorProps {
@@ -158,7 +159,7 @@ export function RulesEditor({ rules, saving, onSave, onClose, inline = false, tr
   const body = (
     <>
       {searchBar}
-      <table className="transaction-table rules-table">
+      <SheetTable sheet="rules" className="transaction-table rules-table">
         <thead>
           <tr><th>Từ khóa trong diễn giải</th>{transactions && <th title="Số giao dịch đang áp dụng quy tắc này (quy tắc đầu tiên khớp thắng)">Khớp</th>}<th>Chiều tiền</th><th>TK Nợ</th><th>TK Có</th><th>Mã đối tượng (khi không có tên IN HOA)</th><th>Diễn giải lý do</th><th>Xuất vào file</th><th /></tr>
           <tr>
@@ -206,7 +207,7 @@ export function RulesEditor({ rules, saving, onSave, onClose, inline = false, tr
             </tr>
           ))}
         </tbody>
-      </table>
+      </SheetTable>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button className="button button-ghost" onClick={() => setDraft([...draft, newRule()])} type="button"><Plus size={14} /> Thêm quy tắc</button>
         <button className="button button-secondary" onClick={() => fileInput.current?.click()} disabled={busy !== null} type="button">
@@ -286,7 +287,7 @@ export function RulesEditor({ rules, saving, onSave, onClose, inline = false, tr
         </div>
         <div className="min-h-0 flex-1 overflow-auto p-4">
             {searchBar}
-            <table className="transaction-table rules-table">
+            <SheetTable sheet="rules-default" className="transaction-table rules-table">
               <thead>
                 <tr><th>Từ khóa trong diễn giải</th>{transactions && <th title="Số giao dịch đang áp dụng quy tắc này (quy tắc đầu tiên khớp thắng)">Khớp</th>}<th>Chiều tiền</th><th>TK Nợ</th><th>TK Có</th><th>Mã đối tượng (khi không có tên IN HOA)</th><th>Diễn giải lý do</th><th>Xuất vào file</th><th /></tr>
           <tr>
@@ -334,7 +335,7 @@ export function RulesEditor({ rules, saving, onSave, onClose, inline = false, tr
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SheetTable>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <button className="button button-ghost" onClick={() => setDraft([...draft, newRule()])} type="button"><Plus size={14} /> Thêm quy tắc</button>
               <button className="button button-secondary" onClick={() => fileInput.current?.click()} disabled={busy !== null} type="button">

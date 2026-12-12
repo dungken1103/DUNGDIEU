@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
+import { SheetTable } from '../common/SheetTable';
 import type { Company, NameAlias } from '../../types/transaction';
 
 interface Row { key: string; id: string; keyword: string; name: string; direction: '' | 'IN' | 'OUT' }
@@ -46,7 +47,7 @@ export function AliasEditor({ company, busy, onSave, onClose }: { company: Compa
       </p>
       <datalist id="alias-names">{names.map((name) => <option key={name} value={name} />)}</datalist>
       <div className="table-scroll mt-2">
-        <table className="transaction-table" style={{ width: '100%' }}>
+        <SheetTable sheet="alias" className="transaction-table" style={{ width: '100%' }}>
           <thead>
             <tr><th>Từ khóa trong diễn giải</th><th>Chiều tiền</th><th>Tên khách hàng / nhà cung cấp</th><th /></tr>
           </thead>
@@ -87,7 +88,7 @@ export function AliasEditor({ company, busy, onSave, onClose }: { company: Compa
             ))}
             {!rows.length && <tr><td className="empty-table" colSpan={4}>Chưa có dòng nào.</td></tr>}
           </tbody>
-        </table>
+        </SheetTable>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <button className="button button-ghost" onClick={add} type="button"><Plus size={14} /> Thêm dòng</button>

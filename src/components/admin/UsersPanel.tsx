@@ -6,6 +6,7 @@ import { PasswordInput } from '../account/PasswordInput';
 import { matchesSearch } from '../../lib/core/text';
 import { SearchInput } from '../common/SearchInput';
 import { ExcelFilterCell, ExcelFilterStatus } from '../common/ExcelFilter';
+import { SheetTable } from '../common/SheetTable';
 import { useExcelFilter } from '../../lib/core/excelFilter';
 
 const STATUS_BADGE: Record<UserStatus, [string, string]> = {
@@ -136,7 +137,7 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
         )}
         <ExcelFilterStatus state={excel} shown={shownUsers.length} total={searchedUsers.length} />
         <div className="table-scroll mt-4">
-          <table className="transaction-table users-table">
+          <SheetTable sheet="users" className="transaction-table users-table">
             <thead>
               <tr><th>Email</th><th>Họ tên</th><th>Đăng nhập bằng</th><th>Quyền</th><th>Trạng thái</th><th title="Số thiết bị đang đăng nhập">Thiết bị</th><th>Đăng nhập cuối</th><th /></tr>
               <tr>
@@ -235,7 +236,7 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
                 );
               })}
             </tbody>
-          </table>
+          </SheetTable>
         </div>
       </section>
     </div>

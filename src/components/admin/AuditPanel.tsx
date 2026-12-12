@@ -3,6 +3,7 @@ import { RefreshCw, X } from 'lucide-react';
 import { api, errorMessage } from '../../lib/core/api';
 import type { User } from '../../lib/core/auth';
 import { ExcelFilterCell, ExcelFilterStatus } from '../common/ExcelFilter';
+import { SheetTable } from '../common/SheetTable';
 import { useExcelFilter } from '../../lib/core/excelFilter';
 
 export interface AuditRow {
@@ -15,6 +16,9 @@ export interface AuditRow {
   entityType: string | null;
   entityId: string | null;
   ip: string | null;
+  /** MAC + tên thiết bị (tra theo IP trong mạng nội bộ) + hệ điều hành · trình duyệt. Dòng cũ: trống. */
+  mac?: string | null;
+  device?: string | null;
   success: boolean;
   count: number;
 }
@@ -71,7 +75,7 @@ export function AuditPanel({ onClose }: { onClose: () => void }) {
   const [companies, setCompanies] = useState<Map<string, string>>(new Map());
   const companyOf = useCallback((row: AuditRow) => (row.entityType === 'company' && row.entityId ? companies.get(row.entityId) || '(công ty đã xóa)' : ''), [companies]);
   const auditValues = useCallback(
-    (row: AuditRow): Record<string, unknown> => ({ at: formatTime(row.at), user: row.userEmail, company: companyOf(row), summary: readableSummary(row), count: row.count, ip: row.ip }),
+    (row: AuditRow): Record<string, unknown> => ({ at: formatTime(row.at), user: row.userEmail, company: companyOf(row), summary: readableSummary(row), count: row.count, ip: row.ip, mac: row.mac || '', device: row.device || '' }),
     [companyOf],
   );
   const excel = useExcelFilter(auditValues);
@@ -133,15 +137,15 @@ export function AuditPanel({ onClose }: { onClose: () => void }) {
 
         <ExcelFilterStatus state={excel} shown={excel.apply(visible).length} total={visible.length} />
         <div className="table-scroll mt-4">
-          <table className="transaction-table">
+          <SheetTable sheet="audit" className="transaction-table">
             <thead>
-              <tr><th>Thời gian</th><th>Người dùng</th><th>Công ty</th><th>Thao tác</th><th>Số lần</th><th>IP</th></tr>
+              <tr><th>Thời gian</th><th>Người dùng</th><th>Công ty</th><th>Thao tác</th><th>Số lần</th><th>IP</th><th>MAC</th><th>Thiết bị</th></tr>
               <tr>
-                {['at', 'user', 'company', 'summary', 'count', 'ip'].map((name) => <ExcelFilterCell key={name} name={name} rows={visible} state={excel} />)}
+                {['at', 'user', 'company', 'summary', 'count', 'ip', 'mac', 'device'].map((name) => <ExcelFilterCell key={name} name={name} rows={visible} state={excel} />)}
               </tr>
             </thead>
             <tbody>
-              {!visible.length && <tr><td className="empty-table" colSpan={6}>{loading ? 'Đang tải…' : 'Chưa có thao tác nào.'}</td></tr>}
+              {!visible.length && <tr><td className="empty-table" colSpan={8}>{loading ? 'Đang tải…' : 'Chưa có thao tác nào.'}</td></tr>}
               {excel.apply(visible).map((row) => (
                 <tr key={row.id} className={row.success ? '' : 'row-error'}>
                   <td className="whitespace-nowrap text-xs">{formatTime(row.at)}</td>
@@ -150,10 +154,12 @@ export function AuditPanel({ onClose }: { onClose: () => void }) {
                   <td className="text-sm">{readableSummary(row)}</td>
                   <td className="text-xs">{row.count > 1 ? row.count : ''}</td>
                   <td className="text-[11px] text-slate-500">{row.ip || ''}</td>
+                  <td className="whitespace-nowrap font-mono text-[11px] text-slate-500">{row.mac || ''}</td>
+                  <td className="text-[11px] text-slate-500">{row.device || ''}</td>
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SheetTable>
         </div>
       </section>
     </div>

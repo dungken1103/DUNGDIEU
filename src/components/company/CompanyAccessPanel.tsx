@@ -7,6 +7,7 @@ import { useExcelFilter } from '../../lib/core/excelFilter';
 import type { CompanySummary } from '../../types/transaction';
 import { ExcelFilterCell, ExcelFilterStatus } from '../common/ExcelFilter';
 import { MultiSelect } from '../common/MultiSelect';
+import { SheetTable } from '../common/SheetTable';
 import { SearchInput } from '../common/SearchInput';
 
 type AccessUser = User & { companyIds: string[] };
@@ -102,7 +103,7 @@ export function CompanyAccessPanel({ onClose }: { onClose: () => void }) {
         <div className="table-scroll mt-4">
           {/* Chừa chỗ cho danh sách chọn công ty của các dòng cuối. */}
           <div className="pb-72">
-          <table className="transaction-table">
+          <SheetTable sheet="company-access" className="transaction-table">
             <thead>
               <tr><th>Họ tên</th><th>Email</th><th>Quyền</th><th>Trạng thái</th><th className="min-w-[28rem]">Công ty được phân</th><th>Số công ty</th><th /></tr>
               <tr>
@@ -144,7 +145,7 @@ export function CompanyAccessPanel({ onClose }: { onClose: () => void }) {
               ))}
               {!shown.length && <tr><td className="empty-table" colSpan={7}>Không có tài khoản nào.</td></tr>}
             </tbody>
-          </table>
+          </SheetTable>
           </div>
         </div>
       </section>

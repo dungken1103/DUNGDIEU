@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, Combine, ListChecks, Download, Eye, FolderOpen, IdCard, LayoutGrid, RotateCcw, Trash2, Upload, X } from 'lucide-react';
+import { BrandLogo } from '../BrandLogo';
+import { AccountMenu } from '../account/AccountMenu';
 import { api, downloadFile, errorMessage } from '../../lib/core/api';
 import { useAuth } from '../../lib/core/auth';
 import { type CardSide, type LaborField, type LaborImage, type LaborPerson, expandFiles, isAddressRequired, isIncomplete, mergePeople, mergeSides, nameWarning, setAddressRequired, setSurnames, surnameHint, withNameWarning, withSurname } from '../../lib/labor/labor';
 import { SurnamesPanel, type SurnameRow } from './SurnamesPanel';
 import { readCccdQr } from '../../lib/labor/qr';
+import { SheetTable } from '../common/SheetTable';
 import { autoWordName, buildWord, cleanWordName } from '../../lib/labor/word';
 
 /** Số ảnh mỗi lần gọi AI (khớp giới hạn của máy chủ là 10). */
@@ -21,25 +24,10 @@ const COLUMNS: { field: LaborField; label: string; width: number }[] = [
   { field: 'issuer', label: 'Nơi cấp', width: 300 },
   { field: 'issueDate', label: 'Ngày cấp', width: 125 },
 ];
-const MIN_WIDTH = 70;
-const WIDTHS_KEY = 'labor-column-widths';
 const TAX_CODE_KEY = 'labor-with-tax-code';
 const ADDRESS_KEY = 'labor-with-address';
 /** MST cá nhân = số định danh (CCCD) — chỉ giữ chữ số. */
 const taxCodeOf = (person: LaborPerson) => person.idNumber.replace(/\D/g, '');
-
-/** Độ rộng cột đã kéo, nhớ trên trình duyệt này (không có / lỗi đọc → mặc định). */
-function savedWidths(): Record<LaborField, number> {
-  const defaults = Object.fromEntries(COLUMNS.map((column) => [column.field, column.width])) as Record<LaborField, number>;
-  try {
-    const saved = JSON.parse(localStorage.getItem(WIDTHS_KEY) || '{}') as Partial<Record<LaborField, number>>;
-    for (const column of COLUMNS) {
-      const value = saved[column.field];
-      if (typeof value === 'number' && value >= MIN_WIDTH && value <= 1200) defaults[column.field] = value;
-    }
-  } catch { /* trình duyệt chặn lưu trữ: dùng mặc định */ }
-  return defaults;
-}
 
 interface Batch { images: LaborImage[]; error?: string }
 interface LogLine { text: string; tone?: 'ok' | 'err' }
@@ -89,7 +77,6 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   /** Tab bảng: tất cả, hoặc chỉ các dòng chưa đủ thông tin (thiếu mặt / ô trống / cảnh báo) để xem và gộp. */
   const [view, setView] = useState<'all' | 'incomplete'>('all');
-  const [widths, setWidths] = useState<Record<LaborField, number>>(savedWidths);
   /** Tùy chọn: thêm cột MST (= số CCCD, theo Thông tư 86/2024 từ 01/07/2025) vào bảng và file Excel. Nhớ trên trình duyệt này. */
   const [withTaxCode, setWithTaxCode] = useState(() => {
     try { return localStorage.getItem(TAX_CODE_KEY) === '1'; } catch { return false; }
@@ -116,31 +103,6 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
     try { localStorage.setItem(TAX_CODE_KEY, on ? '1' : '0'); } catch { /* bỏ qua */ }
   };
 
-  /** Kéo mép phải tiêu đề cột để đổi độ rộng; nhả chuột thì nhớ lại. Nhấp đúp mép: về mặc định. */
-  const startResize = (field: LaborField, event: React.PointerEvent<HTMLSpanElement>) => {
-    event.preventDefault();
-    const startX = event.clientX;
-    const startWidth = widths[field];
-    let latest = widths;
-    const move = (moveEvent: PointerEvent) => {
-      latest = { ...latest, [field]: Math.max(MIN_WIDTH, Math.round(startWidth + moveEvent.clientX - startX)) };
-      setWidths(latest);
-    };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      document.body.style.cursor = '';
-      try { localStorage.setItem(WIDTHS_KEY, JSON.stringify(latest)); } catch { /* không lưu được thì thôi */ }
-    };
-    document.body.style.cursor = 'col-resize';
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
-  };
-  const resetWidth = (field: LaborField) => {
-    const next = { ...widths, [field]: COLUMNS.find((column) => column.field === field)!.width };
-    setWidths(next);
-    try { localStorage.setItem(WIDTHS_KEY, JSON.stringify(next)); } catch { /* bỏ qua */ }
-  };
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const imageById = useMemo(() => new Map(images.map((image) => [image.id, image])), [images]);
@@ -302,6 +264,15 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
       return next.flatMap((person) => (person.id === same[0].id ? [merged] : same.includes(person) ? [] : [person]));
     });
 
+  /** Chèn một người nhập tay (không có ảnh) cạnh dòng đang chọn. */
+  const insertPerson = (id: string, where: 'above' | 'below') => setPeople((current) => {
+    const at = current.findIndex((person) => person.id === id) + (where === 'below' ? 1 : 0);
+    const blank: LaborPerson = { id: `manual-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, fullName: '', idNumber: '', address: '', dateOfBirth: '', issuer: '', issueDate: '', imageIds: [], uncertain: [], warnings: [] };
+    return [...current.slice(0, at), blank, ...current.slice(at)];
+  });
+  const removePerson = (id: string) => {
+    if (window.confirm('Bỏ người này khỏi file xuất?')) setPeople((current) => current.filter((item) => item.id !== id));
+  };
   const toggleSelected = (id: string) => setSelected((current) => {
     const next = new Set(current);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -365,8 +336,8 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
       <header className="app-header">
         <div className="page-wide flex items-center justify-between gap-4 py-2.5">
           <div className="flex items-center gap-3">
-            <div className="brand-mark"><IdCard size={20} /></div>
-            <div className="font-bold tracking-tight text-slate-900">Sổ Sách <span className="font-normal text-slate-400">· Thông tin người lao động (thử nghiệm)</span></div>
+            <div className="brand-mark"><BrandLogo /></div>
+            <div className="font-bold tracking-tight text-slate-900">Dịch vụ kế toán <span className="font-normal text-slate-400">· Thông tin người lao động (thử nghiệm)</span></div>
           </div>
           <div className="flex items-center gap-2">
             {isAdmin && (
@@ -381,6 +352,7 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
               </button>
             )}
             <button className="button button-ghost" onClick={onHome} type="button"><LayoutGrid size={15} /> Trang chủ</button>
+            <AccountMenu />
           </div>
         </div>
       </header>
@@ -496,38 +468,19 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
                 </button>
               </div>
               <span className="muted text-xs">
-                Mặt thẻ không có số CCCD để đối chiếu (mặt sau CCCD mã vạch, CMND) được để thành dòng riêng — gõ số CCCD vào dòng đó (trùng số dòng kia là tự gộp), hoặc tích ô đầu các dòng của cùng một người rồi bấm <b>Gộp</b>. Kéo mép tiêu đề cột để đổi độ rộng.
+                Mặt thẻ không có số CCCD để đối chiếu (mặt sau CCCD mã vạch, CMND) được để thành dòng riêng — gõ số CCCD vào dòng đó (trùng số dòng kia là tự gộp), hoặc tích ô đầu các dòng của cùng một người rồi bấm <b>Gộp</b>. Kéo mép tiêu đề cột để đổi độ rộng; chuột phải để ẩn cột, chèn hoặc xóa dòng.
               </span>
             </div>
             <div className="table-scroll mt-3">
-              <table className="transaction-table resizable-table" style={{ width: 'max-content', minWidth: '100%' }}>
-                <colgroup>
-                  <col style={{ width: 36 }} /><col style={{ width: 52 }} />
-                  {COLUMNS.map((column) => [
-                    <col key={column.field} style={{ width: widths[column.field] }} />,
-                    withTaxCode && column.field === 'idNumber' && <col key="taxCode" style={{ width: 150 }} />,
-                  ])}
-                  <col style={{ width: 230 }} /><col style={{ width: 48 }} />
-                </colgroup>
+              <SheetTable sheet="labor" rowActions={{ insert: insertPerson, remove: removePerson }} className="transaction-table resizable-table" style={{ width: 'max-content', minWidth: '100%' }}>
                 <thead>
                   <tr>
-                    <th title="Chọn dòng để gộp" /><th>STT</th>
+                    <th title="Chọn dòng để gộp" style={{ width: 36 }} /><th style={{ width: 52 }}>STT</th>
                     {COLUMNS.map((column) => [
-                      <th key={column.field} className="relative">
-                        {column.label}
-                        <span
-                          className="col-resizer"
-                          role="separator"
-                          aria-orientation="vertical"
-                          aria-label={`Kéo để đổi độ rộng cột ${column.label}`}
-                          title="Kéo để đổi độ rộng · nhấp đúp: về mặc định"
-                          onPointerDown={(event) => startResize(column.field, event)}
-                          onDoubleClick={() => resetWidth(column.field)}
-                        />
-                      </th>,
-                      withTaxCode && column.field === 'idNumber' && <th key="taxCode" title="MST cá nhân = số CCCD (tự theo cột CCCD)">MST</th>,
+                      <th key={column.field} style={{ width: column.width }}>{column.label}</th>,
+                      withTaxCode && column.field === 'idNumber' && <th key="taxCode" style={{ width: 150 }} title="MST cá nhân = số CCCD (tự theo cột CCCD)">MST</th>,
                     ])}
-                    <th>Ảnh</th><th />
+                    <th style={{ width: 230 }}>Ảnh</th><th style={{ width: 48 }} />
                   </tr>
                 </thead>
                 <tbody>
@@ -535,7 +488,7 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
                     <tr><td className="empty-table" colSpan={COLUMNS.length + (withTaxCode ? 5 : 4)}>Mọi dòng đã đủ thông tin.</td></tr>
                   )}
                   {rows.map(({ person, stt }) => (
-                    <tr key={person.id} className={person.warnings.length ? 'row-uncertain' : ''}>
+                    <tr key={person.id} data-row={person.id} className={person.warnings.length ? 'row-uncertain' : ''}>
                       <td>
                         <input type="checkbox" aria-label={`Chọn dòng ${stt} để gộp`} checked={selected.has(person.id)} onChange={() => toggleSelected(person.id)} />
                       </td>
@@ -582,7 +535,7 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SheetTable>
             </div>
             {unread.length > 0 && (
               <p className="mt-3 text-xs text-amber-700" title={unread.join('\n')}>

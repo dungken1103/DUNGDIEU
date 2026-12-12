@@ -6,6 +6,7 @@ import { candidateTransactions } from '../../lib/invoice/invoices';
 import { formatMoney } from '../../lib/core/text';
 import { ExcelFilterCell, ExcelFilterStatus } from '../common/ExcelFilter';
 import { useExcelFilter } from '../../lib/core/excelFilter';
+import { SheetTable } from '../common/SheetTable';
 import { ExpandableText } from '../common/ExpandableText';
 
 interface InvoicePanelProps {
@@ -90,7 +91,7 @@ export function InvoicePanel({ invoices, transactions, errors, onChange, onAutoM
       </div>
       <div className="px-5"><ExcelFilterStatus state={excel} shown={shownInvoices.length} total={invoices.length} /></div>
       <div className="table-scroll">
-        <table className="transaction-table">
+        <SheetTable sheet="invoices" className="transaction-table">
           <thead>
             <tr>
               <th>Số HĐ</th><th>Ngày</th><th>Người bán</th><th className="text-right">Trước thuế</th><th className="text-right">Thuế</th><th className="text-right">Tổng</th><th>Nguồn</th><th>Giao dịch chi</th>
@@ -147,7 +148,7 @@ export function InvoicePanel({ invoices, transactions, errors, onChange, onAutoM
               );
             })}
           </tbody>
-        </table>
+        </SheetTable>
       </div>
     </section>
   );

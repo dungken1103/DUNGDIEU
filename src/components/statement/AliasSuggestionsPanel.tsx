@@ -4,6 +4,7 @@ import { suggestAliases, type AliasSuggestion } from '../../lib/statement/aliasS
 import type { Company, Transaction } from '../../types/transaction';
 import { ExpandableText } from '../common/ExpandableText';
 import { ExcelFilterCell, ExcelFilterStatus } from '../common/ExcelFilter';
+import { SheetTable } from '../common/SheetTable';
 import { useExcelFilter } from '../../lib/core/excelFilter';
 
 interface AliasSuggestionsPanelProps {
@@ -126,7 +127,7 @@ export function AliasSuggestionsPanel({ transactions, company, ownNames, busy, o
           </datalist>
           <ExcelFilterStatus state={excel} shown={shownSuggestions.length} total={visible.length} />
           <div className="table-scroll mt-4">
-            <table className="transaction-table">
+            <SheetTable sheet="alias-suggest" className="transaction-table">
               <thead>
                 <tr><th>Viết tắt</th><th>Số dòng</th><th>Ví dụ diễn giải</th><th>Là đơn vị nào</th><th>Căn cứ</th><th /></tr>
                 <tr>
@@ -172,7 +173,7 @@ export function AliasSuggestionsPanel({ transactions, company, ownNames, busy, o
                   );
                 })}
               </tbody>
-            </table>
+            </SheetTable>
           </div>
         </>
       )}

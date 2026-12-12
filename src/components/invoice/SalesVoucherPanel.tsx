@@ -4,10 +4,10 @@ import { api, downloadFile, errorMessage } from '../../lib/core/api';
 import type { Company } from '../../types/transaction';
 import { Editable } from '../statement/TransactionTable';
 import { VoucherTable } from './VoucherTable';
-import { SALES_AMIS_COLUMNS, SALES_DETAIL_COLUMNS, SALES_SUMMARY_COLUMNS, type PurchaseColumn } from '../../lib/invoice/purchaseColumns';
+import { SALES_AMIS_COLUMNS, SALES_ASP_COLUMNS, SALES_DETAIL_COLUMNS, SALES_SME_COLUMNS, SALES_SUMMARY_COLUMNS, type PurchaseColumn } from '../../lib/invoice/purchaseColumns';
 
 type Row = Record<string, string | number | null>;
-type Tab = 'summary' | 'detail' | 'AMIS';
+type Tab = 'summary' | 'detail' | 'ASP' | 'AMIS' | 'SME';
 
 interface Options {
   paymentMethod: string;
@@ -28,7 +28,7 @@ const DEFAULTS: Options = {
   discountAccount: '5211', warehouse: '', costAccount: '632', stockAccount: '1561',
   numberPrefix: 'BH', stockOutPrefix: 'XK', startNumber: '1',
 };
-const TABS: { id: Tab; label: string }[] = [{ id: 'summary', label: 'Tổng hợp' }, { id: 'detail', label: 'Chi tiết' }, { id: 'AMIS', label: 'AMIS (bán hàng)' }];
+const TABS: { id: Tab; label: string }[] = [{ id: 'summary', label: 'Tổng hợp' }, { id: 'detail', label: 'Chi tiết' }, { id: 'ASP', label: 'ASP' }, { id: 'AMIS', label: 'AMIS' }, { id: 'SME', label: 'SME' }];
 /** Khớp DEBIT_ACCOUNTS của backend: đổi phương thức thanh toán thì TK Nợ đổi theo. */
 const DEBIT_BY_METHOD: Record<string, string> = { 'Chưa thu tiền': '131', 'Tiền mặt': '1111', 'Chuyển khoản': '1121' };
 
@@ -71,11 +71,12 @@ export function SalesVoucherPanel({ jobId, count, companyId }: { jobId: string; 
       const customerCodes: Record<string, string> = {};
       if (companyId) {
         const { data } = await api.get<Company>(`/companies/${companyId}`);
-        for (const customer of data.customers) {
+        // Danh mục khách hàng trước, thiếu thì lấy mã ở danh sách nhà cung cấp (đối tượng vừa mua vừa bán).
+        for (const customer of [...data.customers, ...data.suppliers]) {
           const tax = (customer.taxCode || '').replace(/\D/g, '');
           if (tax && !customerCodes[tax]) customerCodes[tax] = customer.code;
         }
-        setNote(`Lấy mã khách hàng theo MST từ danh mục (${Object.keys(customerCodes).length} khách có MST).`);
+        setNote(`Lấy mã khách hàng theo MST từ danh mục khách hàng, rồi nhà cung cấp (${Object.keys(customerCodes).length} đối tượng có MST).`);
       } else {
         setNote('');
       }
@@ -121,14 +122,14 @@ export function SalesVoucherPanel({ jobId, count, companyId }: { jobId: string; 
     try {
       if (tab === 'summary') await downloadFile('/export/rows', { rows: summaryRows, columns: SALES_SUMMARY_COLUMNS.map((c) => ({ ...c, width: 18 })), sheetName: 'Tổng hợp', fileName: 'Ban_hang_tong_hop.xlsx' }, 'Ban_hang_tong_hop.xlsx');
       else if (tab === 'detail') await downloadFile('/export/rows', { rows, columns: SALES_DETAIL_COLUMNS.map((c) => ({ ...c, width: 18 })), sheetName: 'Chi tiết', fileName: 'Ban_hang_chi_tiet.xlsx' }, 'Ban_hang_chi_tiet.xlsx');
-      else await downloadFile('/export/sales-voucher', { rows }, 'Ban_hang_da_tien_te.xlsx');
+      else await downloadFile('/export/sales-voucher', { rows, format: tab }, `Ban_hang_${tab}.xlsx`);
     } catch (requestError) {
       setError(await errorMessage(requestError, 'Không tải được file.'));
     } finally {
       setBusy(false);
     }
   };
-  const downloadLabel = tab === 'summary' ? 'Tải Tổng hợp (.xlsx)' : tab === 'detail' ? 'Tải Chi tiết (.xlsx)' : 'Tải file AMIS bán hàng (.xlsx)';
+  const downloadLabel = tab === 'summary' ? 'Tải Tổng hợp (.xlsx)' : tab === 'detail' ? 'Tải Chi tiết (.xlsx)' : `Tải file ${tab} bán hàng (.xlsx)`;
 
   const field = (label: string, key: keyof Options, width = 'w-28') => (
     <label className="flex flex-col gap-1 text-xs text-slate-600">
@@ -163,7 +164,7 @@ export function SalesVoucherPanel({ jobId, count, companyId }: { jobId: string; 
 
   return (
     <div className="px-5 pb-5">
-      <p className="eyebrow">CHỨNG TỪ BÁN HÀNG · MẪU MISA AMIS ĐA TIỀN TỆ</p>
+      <p className="eyebrow">CHỨNG TỪ BÁN HÀNG · MẪU ASP / AMIS / SME</p>
       <h2 className="text-base font-bold">{count} hóa đơn bán ra · {rows.length} dòng hàng</h2>
       <p className="muted mt-1">Bấm vào ô để sửa; sửa ở tab nào thì các tab khác đổi theo. Hóa đơn đã hủy / đã bị thay thế không đưa vào. TK Nợ theo phương thức thanh toán (131 / 1111 / 1121), TK thuế GTGT 33311.</p>
       {!companyId && <p className="mt-1 text-sm font-medium text-amber-700">Chưa chọn công ty ở trang hóa đơn nên cột mã khách hàng để trống.</p>}
@@ -212,7 +213,9 @@ export function SalesVoucherPanel({ jobId, count, companyId }: { jobId: string; 
       {!rows.length && !loading && <p className="muted mt-4 text-sm">Chưa có dòng nào (không có hóa đơn bán ra hợp lệ).</p>}
       {rows.length > 0 && tab === 'summary' && table(SALES_SUMMARY_COLUMNS, summaryRows, (row) => (p) => patchGroup(groupKey(row), p), 's', ['lineCount', 'amount', 'vatAmount', 'total'])}
       {rows.length > 0 && tab === 'detail' && table(SALES_DETAIL_COLUMNS, rows, (row) => (p) => patchRow(row, p), 'd')}
+      {rows.length > 0 && tab === 'ASP' && table(SALES_ASP_COLUMNS, rows, (row) => (p) => patchRow(row, p), 'asp')}
       {rows.length > 0 && tab === 'AMIS' && table(SALES_AMIS_COLUMNS, rows, (row) => (p) => patchRow(row, p), 'a')}
+      {rows.length > 0 && tab === 'SME' && table(SALES_SME_COLUMNS, rows, (row) => (p) => patchRow(row, p), 'sme')}
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Building2, Cloud, CloudOff, Landmark, LoaderCircle, Pause, Play, RotateCcw, Save, X, LayoutGrid } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Building2, Cloud, CloudOff, LoaderCircle, Pause, Play, RotateCcw, Save, X, LayoutGrid } from 'lucide-react';
+import { BrandLogo } from './components/BrandLogo';
 import { AccountPanel } from './components/account/AccountPanel';
 import { AuditPanel } from './components/admin/AuditPanel';
 import { UsersPanel } from './components/admin/UsersPanel';
@@ -8,6 +9,7 @@ import { useAuth } from './lib/core/auth';
 import { AliasCard } from './components/statement/AliasCard';
 import { AliasSuggestionsPanel } from './components/statement/AliasSuggestionsPanel';
 import { CompanyPanel, type LedgerKind } from './components/company/CompanyPanel';
+import type { ListKind } from './components/company/ListTableEditor';
 import { ExportPanel, hasTemplate, type ExportFormat, type ExportKind } from './components/statement/ExportPanel';
 import { ImagePreviewModal } from './components/statement/ImagePreviewModal';
 import { InvoicePanel } from './components/invoice/InvoicePanel';
@@ -24,7 +26,7 @@ import { api, downloadFile, errorMessage } from './lib/core/api';
 import { collectNewObjects, suggestAccounting, suggestAccountingAsync } from './lib/statement/accounting';
 import { autoMatchInvoices } from './lib/invoice/invoices';
 import { applyTransfers, type TransferOrder } from './lib/statement/transfers';
-import { CATEGORIES, categoryOf } from './lib/statement/categories';
+import { CATEGORIES, PAYMENT_CATEGORIES, RECEIPT_CATEGORIES, categoryOf } from './lib/statement/categories';
 import { reconcile } from './lib/statement/reconcile';
 import { nameKey } from './lib/core/text';
 import { buildVouchers } from './lib/invoice/vouchers';
@@ -324,6 +326,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   }, [session?.id, saveSession]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const invoicesById = useMemo(() => new Map(invoices.map((invoice) => [invoice.id, invoice])), [invoices]);
+  const bankNames = useMemo(() => new Map(statements.map((file) => [file.index, file.header.bankName || ''])), [statements]);
   const fileNames = useMemo(() => new Map(statements.map((file) => [file.index, file.name])), [statements]);
 
   const extract = async () => {
@@ -547,6 +550,22 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
       return updated;
     }, 'Không nhập được danh mục.');
 
+  const importItems = (file: File) =>
+    withCompany(async (current) => {
+      const data = new FormData();
+      data.append('file', file);
+      const { data: updated } = await api.post<Company>(`/companies/${current.id}/catalog-items`, data);
+      setNotice(`Đã nhập ${updated.items?.length || 0} mặt hàng.`);
+      return updated;
+    }, 'Không nhập được danh sách hàng hóa, dịch vụ.');
+
+  const saveList = (kind: ListKind, rows: Record<string, string>[]) =>
+    withCompany(async (current) => {
+      const { data: updated } = await api.put<Company>(`/companies/${current.id}/lists/${kind}`, { rows });
+      setNotice('Đã lưu danh sách.');
+      return updated;
+    }, 'Không lưu được danh sách.');
+
   const importBankAccounts = (file: File) =>
     withCompany(async (current) => {
       const data = new FormData();
@@ -631,6 +650,8 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
       periodTo: statements[statements.length - 1]?.header.periodTo || '',
       openingBalance: first?.openingBalance ?? null,
       categories: [...CATEGORIES],
+      receiptCategories: [...RECEIPT_CATEGORIES],
+      paymentCategories: [...PAYMENT_CATEGORIES],
       transactions: transactions.filter((transaction) => !transaction.duplicateOf).map((transaction) => ({
         date: transaction.transactionDate,
         documentNo: transaction.documentNo,
@@ -795,9 +816,9 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
       <header className="app-header">
         <div className="page-wide flex items-center justify-between gap-4 py-2.5">
           <div className="flex min-w-0 flex-1 items-center gap-3">
-            <button className="brand-mark brand-home" onClick={onHome} disabled={!onHome} title="Về trang chủ" aria-label="Về trang chủ" type="button"><Landmark size={20} /></button>
+            <button className="brand-mark brand-home" onClick={onHome} disabled={!onHome} title="Về trang chủ" aria-label="Về trang chủ" type="button"><BrandLogo /></button>
             <div className="min-w-0">
-              <div className="font-bold tracking-tight text-slate-900">Sổ Sách <span className="font-normal text-slate-400">· Sao kê → MISA</span></div>
+              <div className="font-bold tracking-tight text-slate-900">Dịch vụ kế toán <span className="font-normal text-slate-400">· Sao kê → MISA</span></div>
               {/* Bản đang làm + trạng thái lưu: thấy ở mọi bước. */}
               {session ? (
                 <div className="flex min-w-0 items-center gap-2 text-xs text-slate-500">
@@ -869,6 +890,8 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
                 onImportCatalog={importCatalog}
                 onImportLedger={importLedger}
                 onImportBankAccounts={importBankAccounts}
+                onImportItems={importItems}
+                onSaveList={saveList}
                 onSaveAliases={saveAliases}
                 onSaveSettings={saveSettings}
                 onOpenRules={() => setRulesOpen(true)}
@@ -1018,6 +1041,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
               <TransactionTable
                 transactions={transactions}
                 fileNames={fileNames}
+                bankNames={bankNames}
                 checks={reconciliation.rows}
                 voucherNos={build?.voucherNoById || new Map()}
                 invoicesById={invoicesById}

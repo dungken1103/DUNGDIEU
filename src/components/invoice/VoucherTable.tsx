@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { useExcelFilter } from '../../lib/core/excelFilter';
 import type { PurchaseColumn } from '../../lib/invoice/purchaseColumns';
+import { SheetTable } from '../common/SheetTable';
 import { ExcelFilterCell, ExcelFilterStatus } from '../common/ExcelFilter';
 
 type Row = Record<string, string | number | null>;
@@ -21,7 +22,7 @@ export function VoucherTable({ columns, data, renderCell, extraHeader, extraFilt
     <div className="mt-3">
       <ExcelFilterStatus state={excel} shown={shown.length} total={data.length} />
       <div className="table-scroll">
-        <table className="transaction-table" style={{ width: 'max-content', minWidth: '100%' }}>
+        <SheetTable sheet="voucher" className="transaction-table" style={{ width: 'max-content', minWidth: '100%' }}>
           <thead>
             <tr>
               <th>STT</th>
@@ -43,7 +44,7 @@ export function VoucherTable({ columns, data, renderCell, extraHeader, extraFilt
               </tr>
             ))}
           </tbody>
-        </table>
+        </SheetTable>
       </div>
     </div>
   );

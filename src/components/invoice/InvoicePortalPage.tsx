@@ -8,7 +8,9 @@ import {
   type InvoiceSessionInfo, type SessionResult, appendToInvoiceSession, deleteInvoiceSession, dropInvoiceSessionMonth,
   getInvoiceSessionKeepDays, openInvoiceSession, setInvoiceSessionKeepDays,
 } from '../../lib/invoice/invoiceSessions';
-import { ArrowDownToLine, Eye, FileArchive, LayoutGrid, ReceiptText, UploadCloud, X } from 'lucide-react';
+import { ArrowDownToLine, Eye, FileArchive, LayoutGrid, UploadCloud, X } from 'lucide-react';
+import { BrandLogo } from '../BrandLogo';
+import { AccountMenu } from '../account/AccountMenu';
 import { api, errorMessage } from '../../lib/core/api';
 import { formatMoney, matchesSearch } from '../../lib/core/text';
 import { SearchInput } from '../common/SearchInput';
@@ -18,6 +20,7 @@ import { InvoiceDetailModal, type InvoiceView } from './InvoiceDetailModal';
 import { ExpandableText } from '../common/ExpandableText';
 import { PortalSyncBar, type SyncedList } from './PortalSyncBar';
 import { PdfBatchPanel } from './PdfBatchPanel';
+import { SheetTable } from '../common/SheetTable';
 import { ExtensionInstall } from './ExtensionInstall';
 
 type Kind = 'purchase' | 'sold';
@@ -293,10 +296,13 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
       <header className="app-header">
         <div className="page-wide flex items-center justify-between gap-4 py-2.5">
           <div className="flex items-center gap-3">
-            <div className="brand-mark"><ReceiptText size={20} /></div>
-            <div className="font-bold tracking-tight text-slate-900">Sổ Sách <span className="font-normal text-slate-400">· {sync ? 'Đồng bộ hóa đơn (thử nghiệm)' : 'Hóa đơn điện tử'}</span></div>
+            <div className="brand-mark"><BrandLogo /></div>
+            <div className="font-bold tracking-tight text-slate-900">Dịch vụ kế toán <span className="font-normal text-slate-400">· {sync ? 'Đồng bộ hóa đơn (thử nghiệm)' : 'Hóa đơn điện tử'}</span></div>
           </div>
-          <button className="button button-ghost" onClick={onHome} type="button"><LayoutGrid size={15} /> Trang chủ</button>
+          <div className="flex items-center gap-2">
+            <button className="button button-ghost" onClick={onHome} type="button"><LayoutGrid size={15} /> Trang chủ</button>
+            <AccountMenu />
+          </div>
         </div>
       </header>
 
@@ -404,7 +410,7 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
               <ExcelFilterStatus state={excel} shown={shownInvoices.length} total={searchedInvoices.length} />
             </div>
             <div className="table-scroll">
-              <table className="transaction-table">
+              <SheetTable sheet="portal-invoices" className="transaction-table">
                 <thead>
                   <tr><th>Loại</th><th>Ký hiệu</th><th>Số</th><th>Ngày lập</th><th>Người bán</th><th>Người mua</th><th className="text-right">Chưa thuế</th><th className="text-right">Thuế</th><th className="text-right">Tổng</th><th>Trạng thái</th><th>Dòng hàng</th><th>Kiểm tra ngày</th></tr>
                   <tr>
@@ -437,7 +443,7 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
                     );
                   })}
                 </tbody>
-              </table>
+              </SheetTable>
             </div>
             {shownInvoices.length > 1000 && <div className="table-footer">Hiện 1.000 hóa đơn đầu — gõ tìm để thu hẹp, hoặc tải Bảng kê Excel để xem đủ.</div>}
             {query.trim() && !shownInvoices.length && <div className="table-footer">Không có hóa đơn nào khớp "{query}".</div>}

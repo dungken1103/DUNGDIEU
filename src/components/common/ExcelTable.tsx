@@ -1,5 +1,6 @@
 import { useCallback, type CSSProperties, type ReactNode } from 'react';
 import { useExcelFilter } from '../../lib/core/excelFilter';
+import { SheetTable } from './SheetTable';
 import { ExcelFilterCell, ExcelFilterStatus } from './ExcelFilter';
 
 export interface ExcelColumn<T> {
@@ -42,7 +43,7 @@ export function ExcelTable<T>({ rows, columns, rowKey, className = 'transaction-
   return (
     <>
       <ExcelFilterStatus state={excel} shown={shown.length} total={rows.length} />
-      <table className={className} style={style}>
+      <SheetTable sheet={`excel:${columns.map((column) => column.key).join(',')}`} className={className} style={style}>
         <thead>
           <tr>{columns.map((column) => <th key={column.key} className={column.headerClassName}>{column.header}</th>)}</tr>
           <tr>{columns.map((column) => <ExcelFilterCell key={column.key} name={column.filter === false ? undefined : column.key} rows={rows} state={excel} />)}</tr>
@@ -58,7 +59,7 @@ export function ExcelTable<T>({ rows, columns, rowKey, className = 'transaction-
           ))}
           {!drawn.length && <tr><td className="empty-table" colSpan={columns.length}>{rows.length ? 'Không có dòng nào khớp bộ lọc.' : empty}</td></tr>}
         </tbody>
-      </table>
+      </SheetTable>
       {limit && shown.length > limit && <div className="table-footer">Hiển thị {limit} / {shown.length.toLocaleString('vi-VN')} dòng — lọc để thu hẹp.</div>}
     </>
   );

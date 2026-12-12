@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownToLine, CheckCircle2, Copy, FileDown, X } from 'lucide-react';
 import { useAuth } from '../../lib/core/auth';
 import type { InvoiceView } from './InvoiceDetailModal';
+import { SheetTable } from '../common/SheetTable';
 import { SHOW_KEY } from './PortalSyncBar';
 
 /**
@@ -240,7 +241,7 @@ export function PdfBatchPanel({ invoices, onClose, autoStart = false }: { invoic
         {error && <div className="error-banner">{error}</div>}
 
         <div className="table-scroll max-h-[55vh]">
-          <table className="transaction-table">
+          <SheetTable sheet="pdf-batch" className="transaction-table">
             <thead><tr><th>#</th><th>Ký hiệu</th><th>Số HĐ</th><th>Ngày</th><th>Người bán</th><th>Link tra cứu</th><th>Mã tra cứu</th><th>File PDF gốc</th></tr></thead>
             <tbody>
               {rows.map((r, index) => (
@@ -256,7 +257,7 @@ export function PdfBatchPanel({ invoices, onClose, autoStart = false }: { invoic
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SheetTable>
         </div>
         {isAdmin && diagnostic && (
           <details>

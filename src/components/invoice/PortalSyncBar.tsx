@@ -3,13 +3,17 @@ import { KeyRound, RefreshCw, Square } from 'lucide-react';
 import { PasswordInput } from '../account/PasswordInput';
 import { useAuth } from '../../lib/core/auth';
 import { ExtensionInstall } from './ExtensionInstall';
+import { isNewer } from '../../lib/core/extensions';
+
+/** Bản tiện ích đồng bộ đầu tiên biết tự cập nhật theo web: máy còn bản cũ hơn phải cài lại 1 lần. */
+const SELF_UPDATING_SINCE = '0.14.0';
 import { DateInput } from '../common/DateInput';
 
 type Kind = 'purchase' | 'sold';
 type Mode = Kind | 'both';
 export interface SyncedXml { name: string; base64: string }
-export interface SyncedList { kind: Kind; rows: Record<string, unknown>[]; xmls: SyncedXml[]; failed: string[]; details?: Record<string, unknown> }
-type SyncEvent = { type: string; text?: string; rows?: Record<string, unknown>[]; xmls?: SyncedXml[]; failed?: string[]; details?: Record<string, unknown> };
+export interface SyncedList { kind: Kind; rows: Record<string, unknown>[]; xmls: SyncedXml[]; failed: string[]; details?: Record<string, unknown>; warnings?: string[] }
+type SyncEvent = { type: string; text?: string; rows?: Record<string, unknown>[]; xmls?: SyncedXml[]; failed?: string[]; details?: Record<string, unknown>; warnings?: string[] };
 
 const USER_KEY = 'soSach.hddtUser';
 /** Ô "Kết quả kiểm tra" của hóa đơn mua vào trên cổng (mã ttxly cổng gửi đi). Cổng mặc định "Đã cấp mã hóa đơn". */
@@ -90,7 +94,10 @@ export function PortalSyncBar({ onSynced, onStart }: { onSynced: (lists: SyncedL
     setTo(monthEnd < today ? monthEnd : today);
   };
   const [extension, setExtension] = useState<string | null>(null);
+  // Tiện ích tự cập nhật theo web (bridge.mjs báo): updating / updated / current / misplaced / manual / busy / error.
+  const [update, setUpdate] = useState<{ status: string; version?: string; text?: string } | null>(null);
   const [running, setRunning] = useState(false);
+  const needReinstall = (!!extension && extension !== '?' && isNewer(SELF_UPDATING_SINCE, extension)) || update?.status === 'misplaced' || update?.status === 'manual';
   const [log, setLog] = useState<{ text: string; tone?: 'ok' | 'err' }[]>([]);
   const [diagnostic, setDiagnostic] = useState('');
   const { isAdmin } = useAuth(); // chỉ admin thấy dòng tiến độ chi tiết + thông tin kỹ thuật
@@ -119,6 +126,7 @@ export function PortalSyncBar({ onSynced, onStart }: { onSynced: (lists: SyncedL
       lastEvent.current = Date.now();
       if (data.__soSachSyncEvt === 'ready') { setExtension(data.version || '?'); return; }
       if (data.__soSachSyncEvt === 'gone') { setExtension(null); return; }
+      if (data.__soSachSyncEvt === 'updateStatus') { const u = data as { status?: string; version?: string; text?: string }; setUpdate({ status: u.status || '', version: u.version, text: u.text }); return; }
       if (data.__soSachSyncEvt === 'accepted') { accepted.current = true; return; }
       // Có tiến độ báo về = tiện ích đã nhận lệnh (kể cả bản cũ chưa gửi tín hiệu "accepted").
       if (data.__soSachSyncEvt === 'progress') accepted.current = true;
@@ -128,7 +136,7 @@ export function PortalSyncBar({ onSynced, onStart }: { onSynced: (lists: SyncedL
       }
       if (data.__soSachSyncEvt === 'progress') setLog((list) => [...list, { text: data.text || '' }]);
       if (data.__soSachSyncEvt === 'diagnostic') setDiagnostic(data.text || '');
-      if (['result', 'failed'].includes(data.__soSachSyncEvt)) waiter.current?.({ type: data.__soSachSyncEvt, text: data.text, rows: data.rows, xmls: data.xmls, failed: data.failed });
+      if (['result', 'failed'].includes(data.__soSachSyncEvt)) waiter.current?.({ type: data.__soSachSyncEvt, text: data.text, rows: data.rows, xmls: data.xmls, failed: data.failed, details: data.details, warnings: data.warnings });
     };
     window.addEventListener('message', onMessage);
     const ping = () => window.postMessage({ __soSachSyncCmd: 'ping' }, location.origin);
@@ -153,7 +161,7 @@ export function PortalSyncBar({ onSynced, onStart }: { onSynced: (lists: SyncedL
     const finish = (event: SyncEvent) => {
       clearInterval(watchdog);
       waiter.current = null;
-      if (event.type === 'result') resolve({ kind, rows: event.rows || [], xmls: event.xmls || [], failed: event.failed || [], details: event.details });
+      if (event.type === 'result') resolve({ kind, rows: event.rows || [], xmls: event.xmls || [], failed: event.failed || [], details: event.details, warnings: event.warnings });
       else reject(new Error(event.text || 'Đồng bộ không thành công.'));
     };
     waiter.current = finish;
@@ -190,12 +198,14 @@ export function PortalSyncBar({ onSynced, onStart }: { onSynced: (lists: SyncedL
       const total = lists.reduce((sum, list) => sum + list.rows.length, 0);
       const xmlCount = lists.reduce((sum, list) => sum + list.xmls.length, 0);
       const failed = lists.flatMap((list) => list.failed);
+      const warnings = lists.flatMap((list) => list.warnings || []);
       setLog((list) => [...list, { text: `Xong: ${total} hóa đơn, ${xmlCount} file XML — đang bóc tách như thẻ Hóa đơn điện tử…`, tone: 'ok' },
-        ...failed.slice(0, 10).map((text) => ({ text: `Không tải được XML: ${text}`, tone: 'err' as const }))]);
+        ...failed.slice(0, 10).map((text) => ({ text: `Không tải được XML: ${text}`, tone: 'err' as const })),
+        ...warnings.map((text) => ({ text, tone: 'err' as const }))]);
       setProgress({ pct: 0.99, label: 'Đang bóc tách hóa đơn…' });
       setLastSync(new Date());
       await onSynced(lists, `${dmy(from)} – ${dmy(to)}`);
-      setProgress({ pct: 1, label: `Xong: ${total} hóa đơn${failed.length ? `, ${failed.length} hóa đơn chưa tải được` : ''}.` });
+      setProgress({ pct: 1, label: `Xong: ${total} hóa đơn${failed.length ? `, ${failed.length} hóa đơn chưa tải được` : ''}${warnings.length ? ' — còn thiếu, xem thông báo' : ''}.` });
     } catch (error) {
       setLog((list) => [...list, { text: error instanceof Error ? error.message : String(error), tone: 'err' }]);
     } finally {
@@ -246,11 +256,21 @@ export function PortalSyncBar({ onSynced, onStart }: { onSynced: (lists: SyncedL
           </select>
         </label>
       )}
-      {/* Tải + tự cài tiện ích đồng bộ (mở sẵn khi máy này chưa cài). */}
-      <details className="rounded-lg border border-slate-200 p-3" open={!extension}>
-        <summary className="cursor-pointer text-base font-semibold text-slate-700">{extension ? 'Tải lại / cập nhật tiện ích đồng bộ' : 'Cài tiện ích đồng bộ (bắt buộc, làm 1 lần trên mỗi máy)'}</summary>
+      {update?.status === 'updating' && (
+        <p className="rounded-lg bg-brand-50 px-4 py-2.5 text-base text-brand-800">Đang tự cập nhật tiện ích lên bản {update.version}… trang sẽ tự tải lại sau vài giây.</p>
+      )}
+      {needReinstall && (
+        <p className="rounded-lg border border-brand-red-200 bg-brand-red-50 px-4 py-2.5 text-base text-brand-red-700">
+          Máy này cần <b>cài lại tiện ích đồng bộ 1 lần</b> theo hướng dẫn bên dưới (gỡ bản cũ trước). Từ đó tiện ích tự cập nhật mỗi khi mở web.
+          {isAdmin && update?.text ? <span className="mt-1 block text-sm text-slate-600">{update.text}</span> : null}
+        </p>
+      )}
+      {isAdmin && update?.status === 'error' && update.text && <p className="text-sm text-slate-500">Tự cập nhật tiện ích: {update.text}</p>}
+      {/* Tải + tự cài tiện ích đồng bộ (mở sẵn khi máy này chưa cài / phải cài lại). */}
+      <details className="rounded-lg border border-slate-200 p-3" open={!extension || needReinstall}>
+        <summary className="cursor-pointer text-base font-semibold text-slate-700">{extension && !needReinstall ? 'Cài lại tiện ích đồng bộ' : 'Cài tiện ích đồng bộ (bắt buộc, làm 1 lần trên mỗi máy)'}</summary>
         <div className="mt-3">
-          <ExtensionInstall file="so-sach-dong-bo.zip" name="đồng bộ" note="Đã cài tiện ích đồng bộ thì có thể tắt tiện ích “Sổ Sách – Tải hóa đơn điện tử” bản gốc (bản đồng bộ đã có tự điền captcha + nút tải hóa đơn)." />
+          <ExtensionInstall file="SoSach-DongBo.zip" name="đồng bộ" autoUpdate note="Đã cài tiện ích đồng bộ thì có thể tắt tiện ích “Sổ Sách – Tải hóa đơn điện tử” bản gốc (bản đồng bộ đã có tự điền captcha + nút tải hóa đơn)." />
         </div>
       </details>
 

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen, Building2, Plus, Replace, Upload } from 'lucide-react';
+import { BookOpen, Building2, Plus, Replace, Table2, Upload } from 'lucide-react';
 import { matchesSearch } from '../../lib/core/text';
 import { SearchInput } from '../common/SearchInput';
 import { SearchSelect } from '../common/SearchSelect';
 import { AliasEditor } from '../statement/AliasEditor';
+import { ListTableEditor, type ListKind } from './ListTableEditor';
 import type { AccountingRule, Company, CompanySettings, CompanySummary, NameAlias, ObjectKind } from '../../types/transaction';
 
 export type LedgerKind = 'sales' | 'purchases';
@@ -19,6 +20,9 @@ interface CompanyPanelProps {
   onImportCatalog: (kind: ObjectKind, file: File) => void;
   onImportLedger: (kind: LedgerKind, file: File) => void;
   onImportBankAccounts: (file: File) => void;
+  onImportItems: (file: File) => void;
+  /** Lưu danh mục sửa trên bảng; trả về lỗi (chuỗi) nếu không lưu được. */
+  onSaveList: (kind: ListKind, rows: Record<string, string>[]) => Promise<string>;
   onSaveAliases: (aliases: NameAlias[]) => void;
   onSaveSettings: (settings: CompanySettings) => void;
   onOpenRules: () => void;
@@ -45,6 +49,8 @@ export function CompanyPanel({
   onImportCatalog,
   onImportLedger,
   onImportBankAccounts,
+  onImportItems,
+  onSaveList,
   onSaveAliases,
   onSaveSettings,
   onOpenRules,
@@ -60,6 +66,8 @@ export function CompanyPanel({
   const salesInput = useRef<HTMLInputElement>(null);
   const purchasesInput = useRef<HTMLInputElement>(null);
   const bankAccountInput = useRef<HTMLInputElement>(null);
+  const itemsInput = useRef<HTMLInputElement>(null);
+  const [editingList, setEditingList] = useState<ListKind | null>(null);
   const [editingAliases, setEditingAliases] = useState(false);
   // Từ khóa loại trừ: lưu dạng "a|b|c", sửa dạng mỗi dòng một từ khóa.
   const excludeText = (company?.settings.excludeKeywords || '').split('|').filter(Boolean).join('\n');
@@ -120,12 +128,15 @@ export function CompanyPanel({
   );
 
   /** Một ô nhập file: tên danh mục, số dòng đã có, ghi chú, nút nhập. */
-  const importCard = (label: string, count: string, hint: string, onPick: () => void, input: React.ReactNode, title?: string) => (
+  const importCard = (label: string, count: string, hint: string, onPick: () => void, input: React.ReactNode, title?: string, table?: ListKind) => (
     <div className="import-card" title={title}>
       <span className="import-card-label">{label}</span>
       <strong>{count}</strong>
       <small>{hint}</small>
-      <button className="link-button mt-auto" onClick={onPick} disabled={busy} type="button"><Upload size={13} /> Nhập file Excel (.xlsx, .xls)</button>
+      <div className="mt-auto flex flex-wrap gap-x-4 gap-y-1">
+        {table && <button className="link-button" onClick={() => setEditingList(table)} disabled={busy} type="button"><Table2 size={13} /> Xem / sửa bảng</button>}
+        <button className="link-button" onClick={onPick} disabled={busy} type="button"><Upload size={13} /> Nhập file Excel (.xlsx, .xls)</button>
+      </div>
       {input}
     </div>
   );
@@ -178,9 +189,9 @@ export function CompanyPanel({
             <h3><span className="group-number">1</span>Danh mục & sổ xuất từ phần mềm kế toán</h3>
             <p className="muted text-sm">Dùng để điền mã đối tượng và ghép hóa đơn. Nhập lại file mới sẽ thay danh sách cũ.</p>
             <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {importCard('Danh sách khách hàng', `${company.customers.length} khách hàng`, 'Đối tượng cho khoản thu.', () => customerInput.current?.click(), catalogInput('CUSTOMER', customerInput))}
-              {importCard('Danh sách nhà cung cấp', `${company.suppliers.length} nhà cung cấp`, 'Đối tượng cho khoản chi.', () => supplierInput.current?.click(), catalogInput('SUPPLIER', supplierInput))}
-              {importCard('Danh sách nhân viên', `${company.employees?.length || 0} nhân viên`, 'Cột "Mã nhân viên" + "Tên nhân viên" (hoặc "Họ và tên").', () => employeeInput.current?.click(), catalogInput('EMPLOYEE', employeeInput))}
+              {importCard('Danh sách khách hàng', `${company.customers.length} khách hàng`, 'Đối tượng cho khoản thu.', () => customerInput.current?.click(), catalogInput('CUSTOMER', customerInput), undefined, 'customers')}
+              {importCard('Danh sách nhà cung cấp', `${company.suppliers.length} nhà cung cấp`, 'Đối tượng cho khoản chi.', () => supplierInput.current?.click(), catalogInput('SUPPLIER', supplierInput), undefined, 'suppliers')}
+              {importCard('Danh sách nhân viên', `${company.employees?.length || 0} nhân viên`, 'Cột "Mã nhân viên" + "Tên nhân viên" (hoặc "Họ và tên").', () => employeeInput.current?.click(), catalogInput('EMPLOYEE', employeeInput), undefined, 'employees')}
               {importCard(
                 'Tài khoản ngân hàng của công ty',
                 `${company.bankAccounts?.length || 0} tài khoản`,
@@ -198,9 +209,19 @@ export function CompanyPanel({
                   }}
                 />,
                 (company.bankAccounts || []).map((account) => `${account.accountNumber} — ${account.bankName}`).join('\n'),
+                'bank-accounts',
               )}
-              {importCard('Sổ bán hàng', `${company.sales.length} chứng từ`, 'File "Bán hàng" — biết thu tiền của ai.', () => salesInput.current?.click(), ledgerInput('sales', salesInput))}
-              {importCard('Sổ mua hàng', `${company.purchases.length} chứng từ`, 'File "Mua hàng hóa, dịch vụ" — biết chi tiền cho ai.', () => purchasesInput.current?.click(), ledgerInput('purchases', purchasesInput))}
+              {importCard('Sổ bán hàng', `${company.sales.length} chứng từ`, 'File "Bán hàng" — biết thu tiền của ai.', () => salesInput.current?.click(), ledgerInput('sales', salesInput), undefined, 'sales')}
+              {importCard('Sổ mua hàng', `${company.purchases.length} chứng từ`, 'File "Mua hàng hóa, dịch vụ" — biết chi tiền cho ai.', () => purchasesInput.current?.click(), ledgerInput('purchases', purchasesInput), undefined, 'purchases')}
+              {importCard(
+                'Hàng hóa, dịch vụ',
+                `${company.items?.length || 0} mặt hàng`,
+                'Gán mã hàng cho hóa đơn mua vào.',
+                () => itemsInput.current?.click(),
+                <input ref={itemsInput} className="hidden" type="file" accept=".xlsx,.xls" onChange={(event) => { const file = event.target.files?.[0]; if (file) onImportItems(file); event.target.value = ''; }} />,
+                undefined,
+                'items',
+              )}
             </div>
             {newObjectCount > 0 && (
               <p className="warning-banner mt-3">
@@ -209,6 +230,10 @@ export function CompanyPanel({
               </p>
             )}
           </div>
+
+          {editingList && (
+            <ListTableEditor key={`${company.id}-${editingList}`} kind={editingList} company={company} busy={busy} onSave={(rows) => onSaveList(editingList, rows)} onClose={() => setEditingList(null)} />
+          )}
 
           {/* ---- 2. Nhận diện giao dịch ---- */}
           <div className="settings-group">

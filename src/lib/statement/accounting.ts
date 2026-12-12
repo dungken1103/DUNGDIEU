@@ -2,6 +2,7 @@ import type { Accounting, AccountingRule, CatalogObject, Company, Transaction } 
 import { allDayAmountMatches, assignDayAmount, describeLedgerMatch, formatDayAmount, matchIncoming, matchLedger } from './ledger';
 import { buildCatalogIndex, extractAllNames, extractObjectName, findEmployee, generateObjectCode, isEmployeeCode, matchObject } from './objects';
 import { nameKey, normalizeText } from '../core/text';
+import { categoryOf, counterAccountOf } from './categories';
 
 /** TK tiền mặt mặc định cho Phiếu thu / chi tiền mặt. */
 export const CASH_ACCOUNT = '1111';
@@ -166,6 +167,16 @@ function prepareSuggest(transactions: Transaction[], company: Company, ownNames:
         const result = codeFor(counterName);
         return 'candidates' in result || !result.inCatalog ? null : result.code;
       })();
+      // Tên đối ứng của ngân hàng và Người thụ hưởng (file lệnh chuyển tiền) cùng khớp danh mục nhưng ra hai mã khác nhau → để người dùng chọn.
+      const counterConflict = (() => {
+        const beneficiary = transaction.beneficiary?.trim();
+        if (!counterCatalog || !beneficiary || transaction.nameOverride || !transaction.counterName?.trim()) return null;
+        if (nameKey(beneficiary) === nameKey(counterName)) return null;
+        if (matchObject(beneficiary, direction, index).status === 'NONE' && !company.preferredCodes?.[nameKey(beneficiary)]) return null;
+        const other = codeFor(beneficiary);
+        if ('candidates' in other || !other.inCatalog || other.code === counterCatalog) return null;
+        return [counterCatalog, other.code];
+      })();
       const counterLedger = (() => {
         if (!counterName || counterCatalog) return null;
         const found = matchLedger({ ...transaction, description: counterName }, company, ownNames);
@@ -188,6 +199,13 @@ function prepareSuggest(transactions: Transaction[], company: Company, ownNames:
         next.objectStatus = 'NONE';
         next.exportName = undefined;
         next.ledgerRef = `Không có nhân viên trùng tên người chuyển (quy tắc "${rule.keyword}") — để trống đối tượng`;
+      } else if (counterConflict) {
+        next.objectName = counterName;
+        next.objectCode = '';
+        next.objectStatus = 'AMBIGUOUS';
+        next.candidates = counterConflict;
+        next.exportName = undefined;
+        next.ledgerRef = `Tên đối ứng "${counterName}" khác người thụ hưởng "${transaction.beneficiary}" — chọn đối tượng`;
       } else if (counterCatalog) {
         next.objectName = counterName;
         next.objectCode = counterCatalog;
@@ -285,15 +303,10 @@ function prepareSuggest(transactions: Transaction[], company: Company, ownNames:
     const allMatches = direction === 'IN' ? allDayAmountMatches(transaction, company) : [];
     next.sameDayAmountAll = allMatches.length ? allMatches : undefined;
 
-    // TK mặc định theo loại phiếu sẽ xuất. Phiếu tiền gửi ép loại: thu → Nợ TK ngân hàng, chi → Có TK ngân hàng.
-    // Phiếu tiền mặt (vd nộp quỹ vào ngân hàng): phía ngân hàng theo chiều tiền, phía còn lại là TK tiền mặt.
-    const cash = next.voucherType === 'CASH_RECEIPT' || next.voucherType === 'CASH_PAYMENT';
-    const asReceipt = next.voucherType && !cash ? next.voucherType === 'RECEIPT' : direction === 'IN';
-    const defaults = asReceipt
-      ? { debit: bankAccount, credit: cash ? CASH_ACCOUNT : '' }
-      : { debit: cash ? CASH_ACCOUNT : '', credit: bankAccount };
-    if (!next.manual.debitAccount) next.debitAccount = rule?.debitAccount || defaults.debit;
-    if (!next.manual.creditAccount) next.creditAccount = rule?.creditAccount || defaults.credit;
+    // TK mặc định theo loại phiếu sẽ xuất (xem accountsFor). Quy tắc hạch toán thắng TK theo loại thu / chi.
+    const accounts = accountsFor(transaction, rule, next.voucherType, bankAccount);
+    if (!next.manual.debitAccount) next.debitAccount = accounts.debit;
+    if (!next.manual.creditAccount) next.creditAccount = accounts.credit;
     // Quy tắc không có diễn giải → "Thu tiền của <tên>" / "Chuyển tiền cho <tên>" theo đối tượng (tên theo danh mục, không có thì tên đã bê sang).
     // Dòng phí tách từ file lệnh chuyển tiền cũng ghi "Chuyển tiền cho <người thụ hưởng>" như dòng giao dịch chính.
     if (!next.manual.reason) {
@@ -304,6 +317,34 @@ function prepareSuggest(transactions: Transaction[], company: Company, ownNames:
 
     return { ...transaction, accounting: next };
   };
+}
+
+/** TK Nợ / Có: quy tắc → TK theo loại thu / chi (không áp dụng cho phiếu tiền mặt) → TK mặc định theo loại phiếu. */
+function accountsFor(transaction: Transaction, rule: AccountingRule | undefined, voucherType: Accounting['voucherType'], bankAccount: string) {
+  const direction = directionOf(transaction);
+  // Phiếu tiền gửi ép loại: thu → Nợ TK ngân hàng, chi → Có TK ngân hàng.
+  // Phiếu tiền mặt (vd nộp quỹ vào ngân hàng): phía ngân hàng theo chiều tiền, phía còn lại là TK tiền mặt.
+  const cash = voucherType === 'CASH_RECEIPT' || voucherType === 'CASH_PAYMENT';
+  const asReceipt = voucherType && !cash ? voucherType === 'RECEIPT' : direction === 'IN';
+  const defaults = asReceipt
+    ? { debit: bankAccount, credit: cash ? CASH_ACCOUNT : '' }
+    : { debit: cash ? CASH_ACCOUNT : '', credit: bankAccount };
+  const counter = !cash && asReceipt === (direction === 'IN') ? counterAccountOf(categoryOf(transaction)) : '';
+  return {
+    debit: rule?.debitAccount || (!asReceipt && counter) || defaults.debit,
+    credit: rule?.creditAccount || (asReceipt && counter) || defaults.credit,
+  };
+}
+
+/** Người dùng đổi loại thu / chi: cập nhật TK Nợ / Có (và đối tượng ngân hàng) của dòng đó, giữ ô đã sửa tay. */
+export function applyCategory(transaction: Transaction, company: Company): Transaction {
+  const previous = transaction.accounting;
+  if (!previous) return transaction;
+  const next: Accounting = { ...previous, manual: { ...previous.manual } };
+  const accounts = accountsFor(transaction, findRule(transaction, company.rules), next.voucherType, company.settings.bankAccountCode);
+  if (!next.manual.debitAccount) next.debitAccount = accounts.debit;
+  if (!next.manual.creditAccount) next.creditAccount = accounts.credit;
+  return { ...transaction, accounting: next };
 }
 
 export function suggestAccounting(transactions: Transaction[], company: Company | null, ownNames: string[]): Transaction[] {
