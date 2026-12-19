@@ -9,6 +9,7 @@ import { SurnamesPanel, type SurnameRow } from './SurnamesPanel';
 import { readCccdQr } from '../../lib/labor/qr';
 import { SheetTable } from '../common/SheetTable';
 import { autoWordName, buildWord, cleanWordName } from '../../lib/labor/word';
+import { confirmDialog } from '../../lib/ui/confirm';
 
 /** Số ảnh mỗi lần gọi AI (khớp giới hạn của máy chủ là 10). */
 const BATCH = 8;
@@ -270,8 +271,8 @@ export function LaborPage({ onHome }: { onHome: () => void }) {
     const blank: LaborPerson = { id: `manual-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, fullName: '', idNumber: '', address: '', dateOfBirth: '', issuer: '', issueDate: '', imageIds: [], uncertain: [], warnings: [] };
     return [...current.slice(0, at), blank, ...current.slice(at)];
   });
-  const removePerson = (id: string) => {
-    if (window.confirm('Bỏ người này khỏi file xuất?')) setPeople((current) => current.filter((item) => item.id !== id));
+  const removePerson = async (id: string) => {
+    if (await confirmDialog({ title: 'Bỏ người', message: 'Bỏ người này khỏi file xuất?', confirmText: 'Bỏ', danger: true })) setPeople((current) => current.filter((item) => item.id !== id));
   };
   const toggleSelected = (id: string) => setSelected((current) => {
     const next = new Set(current);

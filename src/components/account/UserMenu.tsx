@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, KeyRound, KeySquare, LogOut, Puzzle, ToggleRight, ScrollText, ShieldCheck, Users } from 'lucide-react';
-import { ExtensionsPanel } from '../admin/ExtensionsPanel';
+import { ChevronDown, KeyRound, LogOut, Settings2 } from 'lucide-react';
 
 interface UserMenuProps {
   name: string;
@@ -8,22 +7,13 @@ interface UserMenuProps {
   isAdmin: boolean;
   /** Admin hoặc quản lý → có mục Phân quyền công ty. */
   isStaff: boolean;
-  onAccess: () => void;
   onAccount: () => void;
-  onUsers: () => void;
-  onAudit: () => void;
-  /** Quản lý API key Gemini (chỉ admin). */
-  onKeys: () => void;
-  /** Bảng bật / tắt giao diện từng tính năng (chỉ admin). */
-  onFeatures?: () => void;
   onLogout: () => void;
 }
 
-/** Nút tài khoản ở góc phải header: gom Tài khoản / Người dùng / Nhật ký / Đăng xuất vào một menu. */
-export function UserMenu({ name, email, isAdmin, isStaff, onAccess, onAccount, onUsers, onAudit, onKeys, onFeatures, onLogout }: UserMenuProps) {
+/** Nút tài khoản ở góc phải header: gom Tài khoản / Trang quản trị / Đăng xuất; chức năng admin nằm ở trang quản trị riêng. */
+export function UserMenu({ name, email, isAdmin, isStaff, onAccount, onLogout }: UserMenuProps) {
   const [open, setOpen] = useState(false);
-  // Menu dùng ở cả trang chủ lẫn trang công cụ nên tự mở bảng này, khỏi nối qua từng trang.
-  const [extensions, setExtensions] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -60,22 +50,11 @@ export function UserMenu({ name, email, isAdmin, isStaff, onAccess, onAccount, o
             <div className="truncate text-xs text-slate-500">{email}</div>
           </div>
           {item(<KeyRound size={15} />, 'Tài khoản & đổi mật khẩu', onAccount)}
-          {isStaff && (
-            <>
-              <div className="menu-label">Quản trị</div>
-              {item(<ShieldCheck size={15} />, 'Phân quyền công ty', onAccess)}
-              {isAdmin && item(<Users size={15} />, 'Người dùng', onUsers)}
-              {isAdmin && item(<KeySquare size={15} />, 'API key Gemini', onKeys)}
-              {isAdmin && onFeatures && item(<ToggleRight size={15} />, 'Tính năng', onFeatures)}
-              {isAdmin && item(<Puzzle size={15} />, 'Tiện ích trình duyệt', () => setExtensions(true))}
-              {isAdmin && item(<ScrollText size={15} />, 'Nhật ký thao tác', onAudit)}
-            </>
-          )}
+          {isStaff && item(<Settings2 size={15} />, 'Trang quản trị', () => { window.location.hash = '#/quan-tri'; })}
           <div className="my-1 border-t border-slate-100" />
           {item(<LogOut size={15} />, 'Đăng xuất', onLogout, true)}
         </div>
       )}
-      {extensions && <ExtensionsPanel onClose={() => setExtensions(false)} />}
     </div>
   );
 }

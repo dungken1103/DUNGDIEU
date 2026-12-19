@@ -85,6 +85,9 @@ export interface InvoiceView {
   dateWarnings: string[];
   lines: InvoiceLineView[];
   detailError?: string;
+  hasXml?: boolean;
+  /** Đã lấy chi tiết ở màn "Xem hóa đơn" của cổng (không có XML). */
+  detailFetched?: boolean;
   extra?: InvoiceExtraView;
 }
 
@@ -180,11 +183,17 @@ export function InvoiceDetailModal({ invoice, onClose }: { invoice: InvoiceView;
             <div><span className="invoice-label">Ngày bảng kê:</span> {x.listDate || ''}</div>
           </div>
 
-          {/* Bảng hàng hóa */}
-          {invoice.lines.length ? (
-            <div className="mt-2 overflow-x-auto">
+          {/* Chỉ cảnh báo khi THẬT SỰ chưa có chi tiết (chỉ có dòng danh sách của cổng). Đã có XML hoặc đã xem chi tiết ở
+              cổng thì hiện đủ như màn "Xem hóa đơn", kể cả hóa đơn không có dòng hàng nào (vd phí ngân hàng). */}
+          {!invoice.lines.length && !invoice.hasXml && !invoice.detailFetched && (
+            <div className="warning-banner mt-3">Chưa có chi tiết hóa đơn — mới có thông tin trong danh sách của cổng. Chạy lại Đồng bộ để lấy chi tiết (hoặc đưa file XML của hóa đơn này vào).</div>
+          )}
+
+          {/* Bảng hàng hóa — luôn hiện như tờ hóa đơn, không có dòng thì ghi rõ */}
+          <div className="mt-2 overflow-x-auto">
               <ExcelTable
                 className="invoice-table"
+                empty={invoice.hasXml || invoice.detailFetched ? 'Hóa đơn không có dòng hàng hóa, dịch vụ.' : 'Chưa có chi tiết hàng hóa.'}
                 rows={invoice.lines}
                 rowKey={(_line, index) => String(index)}
                 columns={[
@@ -201,9 +210,9 @@ export function InvoiceDetailModal({ invoice, onClose }: { invoice: InvoiceView;
                   { key: 'amount', header: 'Thành tiền chưa có thuế GTGT', value: (line) => line.amount, render: (line) => money(line.amount), className: 'text-right' },
                 ]}
               />
-            </div>
-          ) : (
-            <div className="warning-banner mt-3">{invoice.detailError || 'Chưa có chi tiết hàng hóa'} — đưa file XML của hóa đơn này vào để xem đủ.</div>
+          </div>
+          {invoice.detailFetched && !invoice.hasXml && (
+            <div className="mt-1 text-xs text-slate-500">Chi tiết lấy từ màn "Xem hóa đơn" của cổng thuế (không có file XML gốc).</div>
           )}
 
           {/* Tổng hợp theo thuế suất + tổng tiền */}

@@ -4,6 +4,7 @@ import { matchesSearch } from '../../lib/core/text';
 import { SearchInput } from '../common/SearchInput';
 import { SheetTable } from '../common/SheetTable';
 import type { Company } from '../../types/transaction';
+import { confirmDialog } from '../../lib/ui/confirm';
 
 export type ListKind = 'customers' | 'suppliers' | 'employees' | 'bank-accounts' | 'sales' | 'purchases' | 'items';
 type Row = Record<string, string>;
@@ -91,8 +92,8 @@ export function ListTableEditor({ kind, company, busy, onSave, onClose }: { kind
     setPage(Math.floor(index / PAGE));
     setRows([...rows.slice(0, index), blank, ...rows.slice(index)]);
   };
-  const close = () => {
-    if (!dirty || window.confirm('Bỏ các thay đổi chưa lưu?')) onClose();
+  const close = async () => {
+    if (!dirty || await confirmDialog({ title: 'Thay đổi chưa lưu', message: 'Bỏ các thay đổi chưa lưu?', confirmText: 'Bỏ thay đổi', danger: true })) onClose();
   };
   const save = async () => {
     setError('');

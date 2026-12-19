@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import { AdminPage } from './components/admin/AdminPage';
+import { RunnerHost } from './components/admin/RunnerHost';
 import { ComparePage } from './components/compare/ComparePage';
 import { LoginScreen, PendingScreen } from './components/account/AuthScreen';
 import { HomePage, type ModuleId } from './components/home/HomePage';
@@ -11,13 +13,17 @@ import './styles.css';
 
 /** Màn hình theo địa chỉ: #/sao-ke = sao kê → MISA; còn lại = trang chủ (F5 vẫn giữ đúng màn hình). */
 const HASH_BY_MODULE: Record<ModuleId, string> = { statement: '#/sao-ke', invoices: '#/hoa-don', invoiceSync: '#/dong-bo-hoa-don', labor: '#/nguoi-lao-dong', compare: '#/so-sanh-hoa-don' };
-const moduleFromHash = (): ModuleId | 'home' =>
-  (Object.entries(HASH_BY_MODULE).find(([, hash]) => hash === window.location.hash)?.[0] as ModuleId | undefined) || 'home';
+const ADMIN_HASH = '#/quan-tri';
+/** Trang máy chạy hóa đơn (trình canh trên máy chủ tự mở Chrome vào đây): mở Quản trị → Máy chạy, tự bật. */
+const RUNNER_HASH = '#/may-chay-hoa-don';
+type Screen = ModuleId | 'home' | 'admin';
+const moduleFromHash = (): Screen =>
+  window.location.hash === ADMIN_HASH || window.location.hash === RUNNER_HASH ? 'admin' : (Object.entries(HASH_BY_MODULE).find(([, hash]) => hash === window.location.hash)?.[0] as ModuleId | undefined) || 'home';
 
 /** Chỉ vào được công cụ khi đã đăng nhập và tài khoản đã được duyệt. */
 function Root() {
   const { user } = useAuth();
-  const [screen, setScreen] = useState<ModuleId | 'home'>(moduleFromHash);
+  const [screen, setScreen] = useState<Screen>(moduleFromHash);
   const [compareMounted, setCompareMounted] = useState(screen === 'compare');
   // Đã mở màn hình sao kê thì giữ nguyên (chỉ ẩn) khi về trang chủ — không mất bản đang làm.
   const [statementMounted, setStatementMounted] = useState(screen === 'statement');
@@ -43,7 +49,10 @@ function Root() {
   if (user.status !== 'ACTIVE') return <PendingScreen />;
   return (
     <>
+      {/* Máy chạy hóa đơn: sống ngầm suốt phiên, chuyển màn hình / tab quản trị không tắt. */}
+      <RunnerHost />
       {screen === 'home' && <HomePage onOpen={go} />}
+      {screen === 'admin' && <AdminPage onHome={() => go('home')} />}
       {screen === 'invoices' && <InvoicePortalPage onHome={() => go('home')} />}
       {/* Nút gạt của admin chỉ ẩn / hiện card trên trang chủ: card đang ẩn vẫn mở được bằng địa chỉ. */}
       {screen === 'invoiceSync' && <InvoicePortalPage key="sync" onHome={() => go('home')} sync />}

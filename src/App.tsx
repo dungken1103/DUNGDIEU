@@ -2,9 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Building2, Cloud, CloudOff, LoaderCircle, Pause, Play, RotateCcw, Save, X, LayoutGrid } from 'lucide-react';
 import { BrandLogo } from './components/BrandLogo';
 import { AccountPanel } from './components/account/AccountPanel';
-import { AuditPanel } from './components/admin/AuditPanel';
-import { UsersPanel } from './components/admin/UsersPanel';
-import { CompanyAccessPanel } from './components/company/CompanyAccessPanel';
 import { useAuth } from './lib/core/auth';
 import { AliasCard } from './components/statement/AliasCard';
 import { AliasSuggestionsPanel } from './components/statement/AliasSuggestionsPanel';
@@ -13,7 +10,7 @@ import type { ListKind } from './components/company/ListTableEditor';
 import { ExportPanel, hasTemplate, type ExportFormat, type ExportKind } from './components/statement/ExportPanel';
 import { ImagePreviewModal } from './components/statement/ImagePreviewModal';
 import { InvoicePanel } from './components/invoice/InvoicePanel';
-import { KeysManagePanel, KeysSummary } from './components/admin/KeysPanel';
+import { KeysSummary } from './components/admin/KeysPanel';
 import { LedgerReportPanel } from './components/statement/LedgerReportPanel';
 import { ReconciliationPanel } from './components/statement/ReconciliationPanel';
 import { RulesEditor } from './components/statement/RulesEditor';
@@ -108,10 +105,6 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   const [company, setCompany] = useState<Company | null>(null);
   const [companyBusy, setCompanyBusy] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
-  const [usersOpen, setUsersOpen] = useState(false);
-  const [auditOpen, setAuditOpen] = useState(false);
-  const [keysOpen, setKeysOpen] = useState(false);
-  const [accessOpen, setAccessOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const { user, isAdmin, isStaff, logout } = useAuth();
 
@@ -854,11 +847,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
               email={user?.email || ''}
               isAdmin={isAdmin}
               isStaff={isStaff}
-              onAccess={() => setAccessOpen(true)}
               onAccount={() => setAccountOpen(true)}
-              onUsers={() => setUsersOpen(true)}
-              onAudit={() => setAuditOpen(true)}
-              onKeys={() => setKeysOpen(true)}
               onLogout={() => void logout()}
             />
           </div>
@@ -1148,10 +1137,6 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
         <footer className="page-footer">Công cụ hỗ trợ nghiệp vụ kế toán · Dữ liệu AI là gợi ý; vui lòng đối chiếu trước khi hạch toán.</footer>
       </div>
       <ImagePreviewModal file={preview?.file} page={preview?.page} onClose={() => setPreview(undefined)} />
-      {usersOpen && isAdmin && <UsersPanel onClose={() => setUsersOpen(false)} />}
-      {auditOpen && isAdmin && <AuditPanel onClose={() => setAuditOpen(false)} />}
-      {keysOpen && isAdmin && <KeysManagePanel onClose={() => setKeysOpen(false)} />}
-      {accessOpen && isStaff && <CompanyAccessPanel onClose={() => { setAccessOpen(false); void refreshCompanies(); }} />}
       {accountOpen && <AccountPanel onClose={() => setAccountOpen(false)} />}
       {rulesOpen && company && (
         <RulesEditor rules={company.rules} saving={companyBusy} onSave={saveRules} onClose={() => setRulesOpen(false)} />

@@ -9,7 +9,8 @@
     "dev": "node ./node_modules/vite/bin/vite.js",
     "build": "node ./node_modules/typescript/bin/tsc -b && node ./node_modules/vite/bin/vite.js build",
     "preview": "node ./node_modules/vite/bin/vite.js preview",
-    "pack-extensions": "node scripts/pack-extensions.mjs"
+    "pack-extensions": "node scripts/pack-extensions.mjs",
+    "test": "node --experimental-strip-types --no-warnings --test --test-force-exit \"test/*.test.mjs\""
   },
   "dependencies": {
     "axios": "^1.7.9",

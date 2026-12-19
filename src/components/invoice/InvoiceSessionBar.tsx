@@ -4,6 +4,7 @@ import { api } from '../../lib/core/api';
 import type { InvoiceSessionInfo } from '../../lib/invoice/invoiceSessions';
 import type { CompanySummary } from '../../types/transaction';
 import { SearchSelect } from '../common/SearchSelect';
+import { confirmDialog } from '../../lib/ui/confirm';
 
 const formatDay = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
 
@@ -60,7 +61,7 @@ export function InvoiceSessionBar({
         </label>
         {session && (
           <button className="button button-ghost text-rose-700" disabled={busy} type="button"
-            onClick={() => window.confirm(`Xóa cả phiên hóa đơn năm ${session.year} (${session.invoiceCount} hóa đơn)?`) && onDelete()}>
+            onClick={async () => (await confirmDialog({ title: 'Xóa phiên hóa đơn', message: `Xóa cả phiên hóa đơn năm ${session.year} (${session.invoiceCount} hóa đơn)?`, confirmText: 'Xóa phiên', danger: true })) && onDelete()}>
             <Trash2 size={14} /> Xóa phiên
           </button>
         )}
@@ -77,7 +78,7 @@ export function InvoiceSessionBar({
                 <b>{count}</b>
                 {count > 0 && (
                   <button type="button" disabled={busy} title={`Bỏ ${count} hóa đơn tháng ${index + 1} để lấy lại`}
-                    onClick={() => window.confirm(`Bỏ ${count} hóa đơn tháng ${index + 1}/${year} khỏi phiên?`) && onDropMonth(index + 1)}>
+                    onClick={async () => (await confirmDialog({ title: 'Bỏ hóa đơn của tháng', message: `Bỏ ${count} hóa đơn tháng ${index + 1}/${year} khỏi phiên?`, confirmText: 'Bỏ', danger: true })) && onDropMonth(index + 1)}>
                     Bỏ
                   </button>
                 )}

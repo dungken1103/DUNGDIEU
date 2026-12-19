@@ -5,23 +5,28 @@ import { InvoiceCompanyBar } from './InvoiceCompanyBar';
 import { InvoiceSessionBar } from './InvoiceSessionBar';
 import { useAuth } from '../../lib/core/auth';
 import {
-  type InvoiceSessionInfo, type SessionResult, appendToInvoiceSession, deleteInvoiceSession, dropInvoiceSessionMonth,
-  getInvoiceSessionKeepDays, openInvoiceSession, setInvoiceSessionKeepDays,
+  type InvoiceChange, type InvoiceSessionInfo, type SessionResult, type SyncMode, appendToInvoiceSession, deleteInvoiceSession, dropInvoiceSessionMonth,
+  getInvoiceSessionKeepDays, getInvoiceSyncMode, openInvoiceSession, setInvoiceSessionKeepDays, setInvoiceSyncMode,
 } from '../../lib/invoice/invoiceSessions';
 import { ArrowDownToLine, Eye, FileArchive, LayoutGrid, UploadCloud, X } from 'lucide-react';
 import { BrandLogo } from '../BrandLogo';
 import { AccountMenu } from '../account/AccountMenu';
 import { api, errorMessage } from '../../lib/core/api';
+import { confirmDialog } from '../../lib/ui/confirm';
+import { sameCompanyName } from '../../lib/invoice/taxName';
+import type { CompanySummary } from '../../types/transaction';
 import { formatMoney, matchesSearch } from '../../lib/core/text';
 import { SearchInput } from '../common/SearchInput';
 import { ExcelFilterCell, ExcelFilterStatus } from '../common/ExcelFilter';
 import { useExcelFilter } from '../../lib/core/excelFilter';
 import { InvoiceDetailModal, type InvoiceView } from './InvoiceDetailModal';
 import { ExpandableText } from '../common/ExpandableText';
-import { PortalSyncBar, type SyncedList } from './PortalSyncBar';
+import { PortalSyncBar, isSyncBusy, type SyncedList } from './PortalSyncBar';
+import { ServerSyncPanel } from './ServerSyncPanel';
 import { PdfBatchPanel } from './PdfBatchPanel';
 import { SheetTable } from '../common/SheetTable';
 import { ExtensionInstall } from './ExtensionInstall';
+import { InvoiceChangesPanel } from './InvoiceChangesPanel';
 
 type Kind = 'purchase' | 'sold';
 
@@ -70,10 +75,14 @@ async function downloadGet(url: string, fileName: string) {
  * người dùng tự đăng nhập cổng trên trình duyệt → tiện ích "Sổ Sách – Tải hóa đơn" tải hàng loạt thành 1 file .zip
  * → kéo file vào đây để ra bảng kê Excel (danh sách, chi tiết hàng hóa, thống kê) và gói XML.
  */
+interface MstCheck { state: 'ok' | 'bad' | 'unknown'; text: string; typed: string; expected: string; company?: CompanySummary; lookupName?: string }
+
 /** sync = trang thử nghiệm "Đồng bộ hóa đơn từ cổng thuế": thanh đồng bộ qua tiện ích thay cho phần kéo file. */
 export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void; sync?: boolean }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  busyRef.current = busy;
   const [syncedRange, setSyncedRange] = useState(''); // khoảng ngày của lượt đồng bộ đang hiện
   const [job, setJob] = useState<PortalJob | null>(null);
   const [selected, setSelected] = useState<PortalInvoice | null>(null);
@@ -81,12 +90,16 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
   const [voucherOpen, setVoucherOpen] = useState(false);
   const [voucherTab, setVoucherTab] = useState<'results' | 'purchase' | 'sold'>('results');
   const [companyId, setCompanyId] = useState(''); // công ty của lô hóa đơn đang xem → lấy mã KH / NCC khi xuất chứng từ
-  const { isAdmin } = useAuth();
+  const { isAdmin, isStaff } = useAuth();
   // Phiên hóa đơn gom nhiều tháng (một công ty + một năm). Chưa chọn công ty → chạy như cũ, không lưu.
   const [sessionCompany, setSessionCompany] = useState('');
   const [sessionYear, setSessionYear] = useState(() => new Date().getFullYear());
   const [session, setSession] = useState<InvoiceSessionInfo | null>(null);
+  // Lịch sử thay đổi hóa đơn giữa các lần đồng bộ của phiên (máy chủ trả kèm mỗi lần mở / gộp / làm mới phiên).
+  const [changes, setChanges] = useState<InvoiceChange[]>([]);
   const [keepDays, setKeepDays] = useState(5);
+  // Chế độ lấy hóa đơn, admin chuyển: 'client' = tiện ích trên máy nhân viên; 'server' = máy chủ tự chạy.
+  const [syncMode, setSyncMode] = useState<SyncMode>('client');
   // Hóa đơn của lượt đồng bộ vừa xong: tự tải PDF gốc chỉ cho lượt này, không tải lại các tháng trước của phiên.
   const [pdfInvoices, setPdfInvoices] = useState<PortalInvoice[] | null>(null);
   // Đồng bộ xong có hóa đơn mua vào → mở sẵn bảng Tổng hợp / Chi tiết / ASP / AMIS / SME để xem và sửa trước khi tải.
@@ -135,6 +148,7 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
   const applySession = (result: SessionResult<PortalJob>) => {
     setSession(result.session);
     setJob(result.job);
+    setChanges(result.changes || []);
   };
 
   // Lần mở phiên mới nhất: đổi công ty / năm liên tiếp thì bỏ qua kết quả về muộn của lần trước
@@ -150,6 +164,7 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
     try { localStorage.setItem(SESSION_KEY, JSON.stringify({ companyId: nextCompany, year: nextYear })); } catch { /* bỏ qua */ }
     if (!nextCompany) {
       setSession(null);
+      setChanges([]);
       setJob(null);
       return;
     }
@@ -160,6 +175,7 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
     } catch (requestError) {
       if (seq !== openSeq.current) return;
       setSession(null);
+      setChanges([]);
       setJob(null);
       setError(await errorMessage(requestError, 'Không mở được phiên hóa đơn.'));
     } finally {
@@ -167,10 +183,31 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
     }
   };
 
+  /**
+   * Máy chạy vừa lưu thêm hóa đơn vào phiên → chỉ tải lại DỮ LIỆU bảng, ngầm: không hiện "Đang đọc…",
+   * không xóa ô tìm / bộ lọc / thông báo. Đang mở bảng chứng từ (có thể đang sửa) thì để đóng rồi mới tải lại.
+   */
+  const staleSession = useRef(false);
+  const refreshSessionData = async () => {
+    if (!sessionCompany) return;
+    if (voucherOpen) { staleSession.current = true; return; }
+    staleSession.current = false;
+    const seq = openSeq.current;
+    const [company, year] = [sessionCompany, sessionYear];
+    try {
+      const result = await openInvoiceSession<PortalJob>(company, year);
+      if (seq === openSeq.current) applySession(result); // đổi công ty / năm giữa chừng → bỏ kết quả cũ
+    } catch { /* lần sau tải lại */ }
+  };
+  useEffect(() => {
+    if (!voucherOpen && staleSession.current) void refreshSessionData();
+  }, [voucherOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+
   /** Lượt vừa đọc: có phiên → gộp vào phiên và hiện bảng chung; không → hiện lượt như cũ. */
   const showRead = async (read: PortalJob) => {
     if (!sessionCompany) {
       setJob(read);
+      syncJobId.current = read.id;
       return read;
     }
     const result = await appendToInvoiceSession<PortalJob>(sessionCompany, sessionYear, read.id);
@@ -180,10 +217,26 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
 
   useEffect(() => {
     getInvoiceSessionKeepDays().then(setKeepDays).catch(() => undefined);
+    getInvoiceSyncMode().then(setSyncMode).catch(() => undefined);
     const saved = rememberedSession();
     if (saved.companyId) void chooseSession(saved.companyId, saved.year);
     else setSessionYear(saved.year);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Chế độ do admin chuyển trên MÁY KHÁC → trang đang mở sẵn phải tự hỏi lại, không thì cứ hiện chế độ cũ đến khi F5.
+  useEffect(() => {
+    // Đang đồng bộ (thanh đồng bộ chạy, có thể hàng giờ) thì KHÔNG đổi chế độ: đổi sang "máy chủ" là gỡ thanh đang chạy khỏi
+    // trang giữa chừng (mất nút Dừng, cửa sổ cổng chạy mồ côi). Chạy xong lần hỏi kế tiếp sẽ cập nhật.
+    const refresh = () => { if (!document.hidden && !busyRef.current && !isSyncBusy()) getInvoiceSyncMode().then(setSyncMode).catch(() => undefined); };
+    const timer = window.setInterval(refresh, 30_000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
 
   const dropMonth = async (month: number) => {
     if (!session) return;
@@ -203,6 +256,7 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
     try {
       await deleteInvoiceSession(session.id);
       setSession(null);
+      setChanges([]);
       setJob(null);
     } catch (requestError) {
       setError(await errorMessage(requestError, 'Không xóa được phiên hóa đơn.'));
@@ -217,6 +271,17 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
       if (sessionCompany) await chooseSession(sessionCompany, sessionYear); // cập nhật ngày hết hạn
     } catch (requestError) {
       setError(await errorMessage(requestError, 'Không lưu được số ngày tự xóa phiên.'));
+    }
+  };
+
+  const saveMode = async (mode: SyncMode) => {
+    const previous = syncMode;
+    setSyncMode(mode); // phản hồi ngay, lỗi thì trả lại
+    try {
+      setSyncMode(await setInvoiceSyncMode(mode));
+    } catch (requestError) {
+      setSyncMode(previous);
+      setError(await errorMessage(requestError, 'Không chuyển được chế độ lấy hóa đơn.'));
     }
   };
 
@@ -253,14 +318,50 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
   const removeFile = (kind: Kind, index: number) => void upload({ ...files, [kind]: files[kind].filter((_file, i) => i !== index) });
 
   /** Danh sách tiện ích đồng bộ gửi về → máy chủ đọc như data.json của tiện ích → hiện bảng. */
-  const importSynced = async (lists: SyncedList[], range = '') => {
-    setSyncedRange(range);
-    setBusy(true);
-    setError('');
+  const syncJobId = useRef<string | null>(null); // lần lấy đang hiện (không có phiên) — các đợt đẩy dần nối vào đây
+  const syncedInvoices = useRef<PortalInvoice[]>([]);
+  const pending = useRef<SyncedList[]>([]);
+  const worker = useRef<Promise<void>>(Promise.resolve());
+  /** Đưa các đợt đang chờ vào bảng, gom lại 1 lần nếu máy chủ chưa kịp xử lý đợt trước (không bao giờ dồn ứ). */
+  const drain = () => {
+    worker.current = worker.current.then(async () => {
+      while (pending.current.length) {
+        const lists = pending.current.splice(0);
+        await postLists(lists);
+      }
+    }).catch(() => undefined);
+    return worker.current;
+  };
+  /** Tiện ích vừa lấy xong 1 hóa đơn → đưa vào bảng ngay. */
+  /** Hóa đơn của loại này đã có XML trong bảng → tiện ích bỏ qua khi chạy lại từ chỗ lỗi (chờ các đợt đang nhập xong đã). */
+  const getSkip = async (kind: Kind, range?: { from: string; to: string }): Promise<string[]> => {
+    await drain();
+    const keys = (list: PortalInvoice[]) => list
+      .filter((invoice) => invoice.kind === kind && !(invoice.detailError && /xml/i.test(invoice.detailError)))
+      .map((invoice) => `${invoice.sellerTaxCode}|${invoice.khhdon}|${invoice.shdon}`);
+    // Chạy lại (sau lỗi / tải lại hóa đơn lỗi / "Chạy lại từ chỗ lỗi"): bỏ qua cả hóa đơn PHIÊN đã có XML từ trước lượt này,
+    // không chỉ phần lượt này lấy được — nếu không, tiện ích tải lại chúng, và hóa đơn tải lại hỏng sẽ gửi về dòng danh sách
+    // trần (không XML) ghi đè bản đầy đủ trong phiên (mergeInvoices: bản mới cùng khóa thắng).
+    if (!range) return keys(sessionCompany ? [...(job?.invoices || []), ...syncedInvoices.current] : syncedInvoices.current);
+    // Đồng bộ mới: chỉ khi có phiên công ty (bảng được giữ lại); không có phiên thì bảng bị xóa mỗi lượt nên không có gì để bỏ qua.
+    if (!sessionCompany) return [];
+    const day = (dmy: string) => { const [d, m, y] = dmy.split('/').map(Number); return Date.UTC(y, m - 1, d); };
+    const [from, to] = [Date.parse(range.from), Date.parse(range.to)];
+    return keys((job?.invoices || []).filter((invoice) => { const at = day(invoice.issueDate); return at >= from && at <= to; }));
+  };
+  const importPartial = (list: SyncedList) => {
+    pending.current.push(list);
+    void drain();
+  };
+  const postLists = async (lists: SyncedList[]) => {
     try {
       const form = new FormData();
       for (const list of lists) {
-        const data = { source: 'so-sach-extension', items: list.rows.map((row) => ({ kind: list.kind, row, detail: list.details?.[`${row.nbmst}|${row.khhdon}|${row.shdon}`] })) };
+        // listOnly: hóa đơn phiên đã có XML (tiện ích bỏ qua, không tải lại) — chỉ cập nhật trạng thái… và ghi lịch sử thay đổi.
+        const data = { source: 'so-sach-extension', items: [
+          ...list.rows.map((row) => ({ kind: list.kind, row, detail: list.details?.[`${row.nbmst}|${row.khhdon}|${row.shdon}`] })),
+          ...(list.listOnly || []).map((row) => ({ kind: list.kind, row, listOnly: true })),
+        ] };
         form.append(list.kind, new File([JSON.stringify(data)], `dong_bo_${list.kind}.json`, { type: 'application/json' }));
         // File XML từng hóa đơn → máy chủ bóc tách y như khi kéo file .zip / .xml vào thẻ Hóa đơn điện tử.
         for (const xml of list.xmls) {
@@ -268,14 +369,89 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
           form.append(list.kind, new File([bytes], xml.name, { type: /\.zip$/i.test(xml.name) ? 'application/zip' : 'application/xml' }));
         }
       }
-      const synced = await showRead((await api.post<PortalJob>('/tax-portal/import', form)).data);
-      // Tự động tải luôn PDF gốc (nếu có hóa đơn có mã tra cứu) — chỉ hóa đơn của lượt vừa đồng bộ.
-      if (synced.invoices.some((invoice) => invoice.extra?.lookupCode)) { setPdfInvoices(synced.invoices); setPdfAuto(true); setPdfOpen(true); }
+      const into = !sessionCompany && syncJobId.current ? `?into=${syncJobId.current}` : '';
+      const synced = await showRead((await api.post<PortalJob>(`/tax-portal/import${into}`, form)).data);
+      // Có phiên: mỗi đợt là 1 lần lấy riêng nên cộng dồn; không có phiên: lần lấy đã gộp sẵn tất cả.
+      syncedInvoices.current = sessionCompany ? [...syncedInvoices.current, ...synced.invoices] : synced.invoices;
     } catch (requestError) {
       setError(await errorMessage(requestError, 'Không đọc được danh sách hóa đơn vừa đồng bộ.'));
+    }
+  };
+
+  /** Danh sách tiện ích đồng bộ gửi về (phần còn lại sau khi đã đẩy dần) → hiện bảng. */
+  const importSynced = async (lists: SyncedList[], range = '') => {
+    setSyncedRange(range);
+    setBusy(true);
+    setError('');
+    try {
+      pending.current.push(...lists.filter((list) => list.rows.length || list.xmls.length || list.listOnly?.length));
+      await drain();
+      // Tự động tải luôn PDF gốc (nếu có hóa đơn có mã tra cứu) — chỉ hóa đơn của lượt vừa đồng bộ.
+      if (syncedInvoices.current.some((invoice) => invoice.extra?.lookupCode)) { setPdfInvoices(syncedInvoices.current); setPdfAuto(true); setPdfOpen(true); }
     } finally {
       setBusy(false);
     }
+  };
+
+  /** Hóa đơn cổng không có XML để tải: chỉ liệt kê riêng, không coi là lỗi. */
+  const noXmlInvoices = useMemo(() => (job?.invoices || []).filter((invoice) => invoice.detailError && /xml/i.test(invoice.detailError)), [job?.invoices]);
+
+  const digits = (text: string) => text.replace(/\D/g, '').slice(0, 10);
+  const companyList = useRef<{ list: CompanySummary[] } | null>(null);
+  /**
+   * Đối chiếu MST ở ô "Tài khoản HĐĐT" với công ty đang chọn. Chưa chọn công ty (không lưu phiên) hoặc chưa nhập đủ MST → null, không báo gì.
+   * Công ty đã có MST → so thẳng; chưa có → tra tên doanh nghiệp theo MST (dữ liệu Cục Thuế) rồi so với tên công ty.
+   */
+  const inspectTaxCode = async (username: string, fresh = false): Promise<MstCheck | null> => {
+    const typed = digits(username);
+    if (!sessionCompany || typed.length < 10) return null;
+    if (fresh || !companyList.current) {
+      try { companyList.current = { list: (await api.get<CompanySummary[]>('/companies')).data }; } catch { return { state: 'unknown', text: 'Chưa tải được danh sách công ty để kiểm tra MST.', typed, expected: '' }; }
+    }
+    const company = companyList.current.list.find((item) => item.id === sessionCompany);
+    if (!company) return null;
+    const expected = digits(company.taxCode || '');
+    if (expected) {
+      return typed === expected
+        ? { state: 'ok', text: `MST ${typed} khớp MST của công ty "${company.name}".`, typed, company, expected }
+        : { state: 'bad', text: `MST ${typed} KHÁC MST của công ty "${company.name}" (${expected}).`, typed, company, expected };
+    }
+    let found: { found: boolean; name?: string; unavailable?: boolean } = { found: false, unavailable: true };
+    try { found = (await api.get<{ found: boolean; name?: string; unavailable?: boolean }>(`/companies/tax-lookup/${typed}`)).data; } catch { /* không tra được */ }
+    if (!found.found) {
+      return { state: 'unknown', text: found.unavailable ? `Chưa tra được tên theo MST ${typed} (không kết nối được dịch vụ tra cứu) nên chưa kiểm tra được.` : `Không thấy MST ${typed} trong dữ liệu tra cứu của Cục Thuế (có thể doanh nghiệp mới) nên chưa kiểm tra được.`, typed, company, expected };
+    }
+    return sameCompanyName(found.name || '', company.name) === true
+      ? { state: 'ok', text: `MST ${typed} là "${found.name}" — khớp công ty "${company.name}".`, typed, company, expected, lookupName: found.name }
+      : { state: 'bad', text: `MST ${typed} là "${found.name}" — KHÁC công ty "${company.name}".`, typed, company, expected, lookupName: found.name };
+  };
+
+  /** Trước khi đồng bộ: MST không khớp công ty đang chọn thì chặn (admin / quản lý được xác nhận nếu là tên công ty viết khác). */
+  const checkTaxCode = async (username: string): Promise<string | null> => {
+    const check = await inspectTaxCode(username, true);
+    if (!check || check.state === 'unknown') return null;
+    const { company } = check;
+    if (!company) return null;
+    const bind = async () => {
+      try { await api.put(`/companies/${company.id}/tax-code`, { taxCode: check.typed }); companyList.current = null; } catch { /* lần sau hỏi lại */ }
+    };
+    if (check.state === 'ok') {
+      if (!check.expected && isStaff) await bind(); // tên khớp → nhớ MST cho công ty, lần sau so thẳng
+      return null;
+    }
+    if (!isStaff) return `${check.text} Kiểm tra lại tên đăng nhập hoặc công ty đã chọn. Tên công ty trong hệ thống viết khác tên trên cổng thuế thì nhờ quản lý xác nhận một lần.`;
+    const hard = !!check.expected;
+    const ok = await confirmDialog({
+      title: 'MST không khớp công ty',
+      message: `${check.text}
+
+Nếu chọn nhầm công ty thì bấm Hủy rồi chọn lại. ${hard ? 'Chỉ bấm "Vẫn đồng bộ" khi MST của công ty đang bị ghi sai (sẽ đổi sang MST này).' : 'Chỉ bấm "Vẫn đồng bộ" khi đúng là công ty này nhưng tên trong hệ thống viết khác (hệ thống nhớ MST này cho công ty).'}`,
+      confirmText: 'Vẫn đồng bộ',
+      danger: true,
+    });
+    if (!ok) return 'Đã hủy, chưa đồng bộ.';
+    await bind();
+    return null;
   };
 
   const summary = useMemo(() => {
@@ -322,7 +498,34 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
         />
         {sync && (
           <>
-            <PortalSyncBar onSynced={importSynced} onStart={() => { if (!sessionCompany) setJob(null); setSyncedRange(''); setError(''); setPdfOpen(false); }} />
+            {isAdmin && (
+              <div className="card flex flex-wrap items-center gap-3">
+                <span className="text-sm font-semibold text-slate-700">Chế độ lấy hóa đơn</span>
+                <div className="flex rounded-full border border-slate-200 p-1">
+                  <button type="button" onClick={() => void saveMode('client')}
+                    className={`rounded-full px-4 py-1.5 text-sm font-semibold transition ${syncMode === 'client' ? 'bg-teal-100 text-teal-800' : 'text-slate-600 hover:bg-slate-100'}`}>
+                    Tiện ích trên máy
+                  </button>
+                  <button type="button" onClick={() => void saveMode('server')}
+                    className={`rounded-full px-4 py-1.5 text-sm font-semibold transition ${syncMode === 'server' ? 'bg-teal-100 text-teal-800' : 'text-slate-600 hover:bg-slate-100'}`}>
+                    Máy chủ tự chạy
+                  </button>
+                </div>
+                <span className="muted text-sm">
+                  {syncMode === 'server'
+                    ? 'Nhân viên đẩy lượt, máy chủ tự đăng nhập và lấy — không cần tiện ích trên máy.'
+                    : 'Nhân viên bấm đồng bộ, tiện ích mở cổng trên máy của họ (cách đã chạy ổn).'}
+                </span>
+              </div>
+            )}
+            {syncMode === 'client' ? (
+              <PortalSyncBar onSynced={importSynced} onPartial={importPartial} beforeStart={checkTaxCode} inspect={inspectTaxCode} inspectKey={sessionCompany} getSkip={getSkip} onStart={() => { if (!sessionCompany) setJob(null); syncJobId.current = null; syncedInvoices.current = []; pending.current = []; setSyncedRange(''); setError(''); setPdfOpen(false); }} />
+            ) : (
+              <ServerSyncPanel companyId={sessionCompany} year={sessionYear} onJobDone={() => {
+                // Máy chủ đã tự lưu kết quả vào phiên của công ty → chỉ tải lại dữ liệu bảng, không tải lại cả trang.
+                void refreshSessionData();
+              }} />
+            )}
             {busy && <div className="flex items-center justify-center gap-2 text-sm text-slate-600"><span className="spinner spinner-dark" /> Đang đọc hóa đơn…</div>}
             {error && <div className="error-banner" role="alert">{error}</div>}
           </>
@@ -357,6 +560,39 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
         </>)}
 
         {sync && !sessionCompany && job && job.invoices.length > 0 && <InvoiceCompanyBar invoices={job.invoices} value={companyId} onChange={setCompanyId} />}
+
+        {/* ---- Hóa đơn thay đổi so với lần đồng bộ trước (lịch sử của phiên; không có thay đổi thì ẩn) ---- */}
+        {session && <InvoiceChangesPanel changes={changes} companyLabel={String(session.year)} />}
+
+        {/* ---- Hóa đơn không có XML (nằm trên bảng kết quả; không phải lỗi) ---- */}
+        {job && noXmlInvoices.length > 0 && (
+          <section className="card overflow-hidden p-0">
+            <div className="p-5 sm:p-6">
+              <p className="eyebrow">KHÔNG CÓ XML</p>
+              <h2>{noXmlInvoices.length.toLocaleString('vi-VN')} hóa đơn không có file XML để tải</h2>
+              <p className="muted mt-1 text-sm">Cổng thuế không có XML cho các hóa đơn này (không phải lỗi). Hóa đơn vẫn nằm trong bảng kết quả bên dưới; dòng hàng chỉ có nếu lấy được ở màn xem hóa đơn của cổng.</p>
+            </div>
+            <div className="table-scroll max-h-80">
+              <table className="transaction-table">
+                <thead><tr><th>Loại</th><th>Ký hiệu</th><th>Số</th><th>Ngày lập</th><th>Người bán</th><th>Người mua</th><th className="text-right">Tổng</th><th>Ghi chú</th></tr></thead>
+                <tbody>
+                  {noXmlInvoices.map((invoice) => (
+                    <tr key={`${invoice.kind}-${invoice.sellerTaxCode}-${invoice.khmshdon}${invoice.khhdon}-${invoice.shdon}`} className="cursor-pointer hover:bg-teal-50/60" onClick={() => setSelected(invoice)}>
+                      <td className="whitespace-nowrap">{invoice.kind === 'purchase' ? 'Mua vào' : 'Bán ra'}</td>
+                      <td>{invoice.khmshdon}{invoice.khhdon}</td>
+                      <td>{invoice.shdon}</td>
+                      <td className="whitespace-nowrap">{invoice.issueDate}</td>
+                      <td className="max-w-64"><div className="truncate-2">{invoice.sellerName}</div><div className="muted text-[11px]">{invoice.sellerTaxCode}</div></td>
+                      <td className="max-w-64"><div className="truncate-2">{invoice.buyerName}</div><div className="muted text-[11px]">{invoice.buyerTaxCode}</div></td>
+                      <td className="text-right font-semibold">{formatMoney(invoice.totalAmount)}</td>
+                      <td className="text-amber-700">{invoice.detailError}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
 
         {/* ---- Kết quả ---- */}
         {job && job.invoices.length > 0 && (

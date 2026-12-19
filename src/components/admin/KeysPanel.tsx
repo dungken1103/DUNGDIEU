@@ -4,6 +4,7 @@ import { api, errorMessage } from '../../lib/core/api';
 import { ExcelFilterCell } from '../common/ExcelFilter';
 import { SheetTable } from '../common/SheetTable';
 import { useExcelFilter } from '../../lib/core/excelFilter';
+import { confirmDialog } from '../../lib/ui/confirm';
 
 type KeyStatus = 'ACTIVE' | 'EXHAUSTED' | 'INVALID' | 'DISABLED';
 
@@ -146,15 +147,15 @@ export function KeysManagePanel({ onClose }: { onClose: () => void }) {
     if (newLabel.trim()) void run(() => api.patch(`/keys/${id}`, { label: newLabel.trim() }), 'Không đổi được tên key.');
   };
 
-  const remove = (row: ApiKeyRow) => {
-    if (window.confirm(`Xóa key "${row.label}"?`)) void run(() => api.delete(`/keys/${row.id}`), 'Không xóa được key.');
+  const remove = async (row: ApiKeyRow) => {
+    if (await confirmDialog({ title: 'Xóa key', message: `Xóa key "${row.label}"?`, confirmText: 'Xóa', danger: true })) void run(() => api.delete(`/keys/${row.id}`), 'Không xóa được key.');
   };
 
   const usable = keys.filter((row) => row.status === 'ACTIVE');
   const current = usable[0];
 
   return (
-    <div className="modal-backdrop" role="presentation" onClick={onClose}>
+    <div className="admin-embed" role="presentation" onClick={onClose}>
     <section className="card panel-modal" role="dialog" aria-modal="true" aria-label="API key" onClick={(event) => event.stopPropagation()}>
       <div className="section-heading">
         <div>

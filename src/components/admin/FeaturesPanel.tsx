@@ -34,7 +34,7 @@ export function FeaturesPanel({ features, onClose, onChanged }: { features: Feat
   };
 
   return (
-    <div className="modal-backdrop" role="presentation" onClick={onClose}>
+    <div className="admin-embed" role="presentation" onClick={onClose}>
       <section className="card panel-modal" role="dialog" aria-modal="true" aria-label="Tính năng" onClick={(event) => event.stopPropagation()}>
         <div className="flex items-start justify-between gap-3">
           <div>

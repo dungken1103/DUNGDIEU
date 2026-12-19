@@ -3,6 +3,7 @@ import { Plus, Trash2, X } from 'lucide-react';
 import { api, errorMessage } from '../../lib/core/api';
 import { SheetTable } from '../common/SheetTable';
 import { matchesSearch } from '../../lib/core/text';
+import { confirmDialog } from '../../lib/ui/confirm';
 
 export interface SurnameRow {
   id: number;
@@ -43,7 +44,7 @@ export function SurnamesPanel({ rows, onChange, onClose }: { rows: SurnameRow[];
   };
 
   const remove = async (row: SurnameRow) => {
-    if (!window.confirm(`Xóa họ "${row.name}" khỏi bảng? Họ này sẽ lại được gợi ý / hỏi khi gặp.`)) return;
+    if (!(await confirmDialog({ title: 'Xóa họ', message: `Xóa họ "${row.name}" khỏi bảng? Họ này sẽ lại được gợi ý / hỏi khi gặp.`, confirmText: 'Xóa', danger: true }))) return;
     setBusy(true);
     setError('');
     try {

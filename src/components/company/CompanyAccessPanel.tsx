@@ -78,7 +78,7 @@ export function CompanyAccessPanel({ onClose }: { onClose: () => void }) {
   const pendingCount = users.filter(isDirty).length;
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true">
+    <div className="admin-embed" role="dialog" aria-modal="true">
       <section className="card panel-modal">
         <div className="section-heading">
           <div>

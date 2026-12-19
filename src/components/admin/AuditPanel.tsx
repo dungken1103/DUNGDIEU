@@ -109,7 +109,7 @@ export function AuditPanel({ onClose }: { onClose: () => void }) {
   const visible = failedOnly ? rows.filter((row) => !row.success) : rows;
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true">
+    <div className="admin-embed" role="dialog" aria-modal="true">
       <section className="card panel-modal">
         <div className="section-heading">
           <div>

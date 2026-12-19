@@ -13,6 +13,7 @@ import { SearchInput } from '../common/SearchInput';
 import { ExcelFilterCell, ExcelFilterStatus } from '../common/ExcelFilter';
 import { SheetTable } from '../common/SheetTable';
 import { useExcelFilter } from '../../lib/core/excelFilter';
+import { confirmDialog } from '../../lib/ui/confirm';
 
 interface TransactionTableProps {
   transactions: Transaction[];
@@ -252,8 +253,8 @@ export function TransactionTable({
     // Đợi hiệu ứng đưa về trang đầu (do đổi bộ lọc) chạy xong rồi mới tới trang của dòng mới.
     setTimeout(() => setPage(Math.floor(at / PAGE_SIZE)), 0);
   };
-  const removeRow = (id: string) => {
-    if (!window.confirm(`Xóa dòng ${sttById.get(id)} khỏi danh sách giao dịch?`)) return;
+  const removeRow = async (id: string) => {
+    if (!(await confirmDialog({ title: 'Xóa dòng', message: `Xóa dòng ${sttById.get(id)} khỏi danh sách giao dịch?`, confirmText: 'Xóa', danger: true }))) return;
     onChange(transactions.filter((item) => item.id !== id).map((item) => (item.duplicateOf === id ? { ...item, duplicateOf: undefined } : item)));
   };
   const rowActions = { insert: insertRow, remove: removeRow };

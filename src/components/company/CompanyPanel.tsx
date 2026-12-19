@@ -6,6 +6,7 @@ import { SearchSelect } from '../common/SearchSelect';
 import { AliasEditor } from '../statement/AliasEditor';
 import { ListTableEditor, type ListKind } from './ListTableEditor';
 import type { AccountingRule, Company, CompanySettings, CompanySummary, NameAlias, ObjectKind } from '../../types/transaction';
+import { confirmDialog } from '../../lib/ui/confirm';
 
 export type LedgerKind = 'sales' | 'purchases';
 
@@ -424,14 +425,14 @@ function RuleSummary({ rules, busy, voucherLabels, onOpenRules, onSaveRules }: {
                 <button
                   className="button button-secondary"
                   disabled={busy}
-                  onClick={() => window.confirm(`Xóa ${unused.length} quy tắc mặc định không có tác dụng? (giữ quy tắc đầu tiên mỗi chiều)`) && onSaveRules(rules.filter((rule) => !unused.some((item) => item.id === rule.id)))}
+                  onClick={async () => (await confirmDialog({ title: 'Xóa quy tắc thừa', message: `Xóa ${unused.length} quy tắc mặc định không có tác dụng? (giữ quy tắc đầu tiên mỗi chiều)`, confirmText: 'Xóa', danger: true })) && onSaveRules(rules.filter((rule) => !unused.some((item) => item.id === rule.id)))}
                   type="button"
                 >Xóa {unused.length.toLocaleString('vi-VN')} quy tắc thừa</button>
               )}
               <button
                 className="button button-ghost text-rose-700"
                 disabled={busy}
-                onClick={() => window.confirm(`Xóa cả ${defaults.length} quy tắc không có từ khóa? Các quy tắc có từ khóa giữ nguyên.`) && onSaveRules(rules.filter((rule) => (rule.keyword || '').trim()))}
+                onClick={async () => (await confirmDialog({ title: 'Xóa quy tắc không có từ khóa', message: `Xóa cả ${defaults.length} quy tắc không có từ khóa? Các quy tắc có từ khóa giữ nguyên.`, confirmText: 'Xóa', danger: true })) && onSaveRules(rules.filter((rule) => (rule.keyword || '').trim()))}
                 type="button"
               >Xóa tất cả {defaults.length.toLocaleString('vi-VN')} quy tắc không từ khóa</button>
             </div>

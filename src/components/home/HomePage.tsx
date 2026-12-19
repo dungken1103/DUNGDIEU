@@ -5,12 +5,7 @@ import { BrandLogo } from '../BrandLogo';
 import { api, errorMessage } from '../../lib/core/api';
 import { useAuth } from '../../lib/core/auth';
 import { AccountPanel } from '../account/AccountPanel';
-import { KeysManagePanel } from '../admin/KeysPanel';
-import { AuditPanel } from '../admin/AuditPanel';
 import { UserMenu } from '../account/UserMenu';
-import { FeaturesPanel } from '../admin/FeaturesPanel';
-import { UsersPanel } from '../admin/UsersPanel';
-import { CompanyAccessPanel } from '../company/CompanyAccessPanel';
 
 export type ModuleId = 'statement' | 'invoices' | 'invoiceSync' | 'labor' | 'compare';
 
@@ -90,10 +85,13 @@ const TILES: Tile[] = [
   },
 ];
 
+/** Danh sách chức năng cho trang quản trị (bảng bật / tắt tính năng). */
+export const FEATURE_TILES = TILES.map((tile) => ({ id: tile.id, title: tile.title }));
+
 /** Trang chủ: các ô chức năng của công cụ. */
 export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
   const { user, isAdmin, isStaff, logout } = useAuth();
-  const [panel, setPanel] = useState<'account' | 'users' | 'audit' | 'access' | 'keys' | 'features' | null>(null);
+  const [panel, setPanel] = useState<'account' | null>(null);
   /** null = chưa tải xong: chưa hiện card nào để card đang ẩn không nháy lên. */
   const [visible, setVisible] = useState<Partial<Record<ModuleId, boolean>> | null>(null);
   /** Card nào hiện trên trang chủ của admin (menu Tính năng); null = chưa tải xong. */
@@ -143,12 +141,7 @@ export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
             email={user?.email || ''}
             isAdmin={isAdmin}
             isStaff={isStaff}
-            onAccess={() => setPanel('access')}
             onAccount={() => setPanel('account')}
-            onUsers={() => setPanel('users')}
-            onAudit={() => setPanel('audit')}
-            onKeys={() => setPanel('keys')}
-            onFeatures={() => setPanel('features')}
             onLogout={() => void logout()}
           />
         </div>
@@ -204,11 +197,6 @@ export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
       </div>
 
       {panel === 'account' && <AccountPanel onClose={() => setPanel(null)} />}
-      {panel === 'users' && isAdmin && <UsersPanel onClose={() => setPanel(null)} />}
-      {panel === 'audit' && isAdmin && <AuditPanel onClose={() => setPanel(null)} />}
-      {panel === 'keys' && isAdmin && <KeysManagePanel onClose={() => setPanel(null)} />}
-      {panel === 'features' && isAdmin && <FeaturesPanel features={TILES.map((tile) => ({ id: tile.id, title: tile.title }))} onClose={() => setPanel(null)} onChanged={setAdminShown} />}
-      {panel === 'access' && isStaff && <CompanyAccessPanel onClose={() => setPanel(null)} />}
     </main>
   );
 }

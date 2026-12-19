@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { Upload, X } from 'lucide-react';
 import { api, errorMessage } from '../../lib/core/api';
 import { EXTENSIONS, bundledVersions, isNewer, type Uploaded } from '../../lib/core/extensions';
+import { confirmDialog } from '../../lib/ui/confirm';
 
 /** Admin đẩy tệp .zip tiện ích bản mới lên web — người dùng tải được ngay, không phải cập nhật app. */
 export function ExtensionsPanel({ onClose }: { onClose: () => void }) {
@@ -41,8 +41,8 @@ export function ExtensionsPanel({ onClose }: { onClose: () => void }) {
     void run(() => api.post<Uploaded>(`/extensions/${slot}`, form), `Đã đẩy bản mới của tiện ích ${title}.`);
   };
 
-  return createPortal(
-    <div className="modal-backdrop" role="presentation" onClick={onClose}>
+  return (
+    <div className="admin-embed" role="presentation" onClick={onClose}>
       <section className="card panel-modal" role="dialog" aria-modal="true" aria-label="Tiện ích trình duyệt" onClick={(event) => event.stopPropagation()}>
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -79,7 +79,7 @@ export function ExtensionsPanel({ onClose }: { onClose: () => void }) {
                     <input type="file" accept=".zip" className="sr-only" disabled={busy} onChange={(event) => { upload(slot, title, event.target.files?.[0]); event.target.value = ''; }} />
                   </label>
                   {own && (
-                    <button className="button button-ghost" disabled={busy} type="button" onClick={() => { if (window.confirm('Bỏ bản đã đẩy lên, dùng lại bản đi kèm app?')) void run(() => api.delete<Uploaded>(`/extensions/${slot}`), 'Đã dùng lại bản đi kèm app.'); }}>
+                    <button className="button button-ghost" disabled={busy} type="button" onClick={async () => { if (await confirmDialog({ title: 'Bỏ bản đã đẩy', message: 'Bỏ bản đã đẩy lên, dùng lại bản đi kèm app?', confirmText: 'Bỏ bản đã đẩy', danger: true })) void run(() => api.delete<Uploaded>(`/extensions/${slot}`), 'Đã dùng lại bản đi kèm app.'); }}>
                       Bỏ bản đã đẩy
                     </button>
                   )}
@@ -89,7 +89,6 @@ export function ExtensionsPanel({ onClose }: { onClose: () => void }) {
           })}
         </div>
       </section>
-    </div>,
-    document.body,
+    </div>
   );
 }

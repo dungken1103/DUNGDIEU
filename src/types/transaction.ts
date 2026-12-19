@@ -234,6 +234,9 @@ export interface Company {
 export interface CompanySummary {
   id: string;
   name: string;
+  /** MST của công ty (có thể trống). */
+  taxCode?: string;
+  createdAt?: string;
   customerCount: number;
   supplierCount: number;
   newObjectCount: number;

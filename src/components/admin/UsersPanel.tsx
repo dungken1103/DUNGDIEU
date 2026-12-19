@@ -97,7 +97,7 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
   const pending = users.filter((user) => user.status === 'PENDING').length;
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true">
+    <div className="admin-embed" role="dialog" aria-modal="true">
       <section className="card panel-modal">
         <div className="section-heading">
           <div>
