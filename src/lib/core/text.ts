@@ -44,12 +44,16 @@ const LEGAL_FORM_WORDS = new Set(['CTY', 'TCTY', 'TNHH', 'CP', 'MTV', 'TM', 'DV'
 /** Từ loại hình doanh nghiệp ở dạng đầy đủ / viết tắt (bỏ khi so phần tên riêng). */
 const LEGAL_TOKENS = new Set([
   'CONG', 'TY', 'CTY', 'CT', 'CTCP', 'TCTY', 'TNHH', 'CO', 'PHAN', 'CP', 'MTV', 'MOT', 'THANH', 'VIEN', 'TRACH', 'NHIEM',
-  'HUU', 'HAN', 'TONG', 'DNTN', 'HTX', 'LTD', 'JSC', 'CORP', 'COMPANY',
+  'HUU', 'HAN', 'DNTN', 'HTX', 'LTD', 'JSC', 'CORP', 'COMPANY',
 ]);
 
-/** Các từ của phần tên riêng, theo thứ tự ("CÔNG TY TNHH XÂY DỰNG MINH PHÁT" → XAY DUNG MINH PHAT). */
+/**
+ * Các từ của phần tên riêng, theo thứ tự ("CÔNG TY TNHH XÂY DỰNG MINH PHÁT" → XAY DUNG MINH PHAT).
+ * "TỔNG" chỉ bỏ trong "TỔNG CÔNG TY"; "THƯƠNG MẠI TỔNG HỢP" giữ đủ để viết tắt "TMTH" khớp.
+ */
 export const nameWords = (value: string) =>
-  normalizeText(value).replace(/\(.*?\)/g, ' ').split(/[^A-Z0-9]+/).filter((word) => word && !LEGAL_TOKENS.has(word));
+  normalizeText(value).replace(/\(.*?\)/g, ' ').replace(/\bTONG (CONG TY|CTY)\b/g, 'TCTY')
+    .split(/[^A-Z0-9]+/).filter((word) => word && !LEGAL_TOKENS.has(word));
 
 /**
  * `short` là cách viết tắt của `full`: mỗi từ của `short` bằng đúng một từ của `full`, hoặc là chữ cái đầu của

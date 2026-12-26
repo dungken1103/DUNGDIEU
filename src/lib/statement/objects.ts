@@ -1,5 +1,5 @@
 import type { CatalogObject, Company } from '../../types/transaction';
-import { abbreviates, coreNameKey, nameKey, normalizeText, stripDiacritics } from '../core/text';
+import { abbreviates, coreNameKey, nameKey, nameWords, normalizeText, stripDiacritics } from '../core/text';
 
 const SURNAMES = new Set([
   'NGUYEN', 'TRAN', 'LE', 'PHAM', 'HOANG', 'HUYNH', 'PHAN', 'VU', 'VO', 'DANG', 'BUI', 'DO', 'HO', 'NGO',
@@ -17,6 +17,41 @@ const MARKER_NEXT_WORDS: Record<string, Set<string>> = {
   TRUONG: new Set(['DAI', 'CAO', 'TRUNG', 'THPT', 'THCS', 'TIEU', 'MAM', 'MN', 'DH', 'CD']),
   BENH: new Set(['VIEN']),
 };
+/** Chữ đứng trước "chuyen tien" nhưng không phải tên người. */
+const NOT_NAME = new Set(['ZALO', 'ZALOPAY', 'MOMO', 'BIDV', 'QR', 'KH', 'KHACH', 'HANG', 'TIEN', 'DON', 'HOA', 'COC', 'BANK', 'NHANH', 'QUA', 'KINH', 'DOANH']);
+
+/**
+ * Người chuyển đứng ngay trước "chuyen tien / chuyen khoan", ở đầu phần còn lại sau khi đã bỏ tên công ty chủ quản:
+ * "| _Le Thi Thanh Nguyet chuyen tien", "| _BIDV: | ;TR AN XUAN HIEU chuyen tien", "| _QR - DANG VAN CONG chuyen tien". Nhận cả chữ thường.
+ */
+function payerBeforeTransfer(stripped: string): string | undefined {
+  for (const match of stripped.matchAll(/([|;_]|QR\s*-)\s*(\p{L}+(?: \p{L}+){1,6}?)\s*[,_]?\s*(?:chuyen (?:tien|khoan)|ck(?!\p{L})|- *khach hang)/giu)) {
+    // Chỉ tính phần nằm sau chỗ vừa bỏ tên chủ quản.
+    if (!stripped.slice(0, match.index! + 1).includes('|')) continue;
+    let words = match[2].split(' ');
+    // Ngân hàng chèn dấu cách vào họ: "TR AN", "PH AM", "Ng Uyen", "HO ANG".
+    if (SURNAMES.has(normalizeText(words[0] + words[1])) && (match[1] === ';' || !SURNAMES.has(normalizeText(words[0])))) words = [words[0] + words[1], ...words.slice(2)];
+    // Đuôi tên chủ quản còn dính phía trước ("PLAZA NGUYEN VAN AN"): bắt đầu lại từ họ.
+    const surname = words.findIndex((word) => SURNAMES.has(normalizeText(word)));
+    if (surname > 0 && words.length - surname >= 3 && !['THI', 'VAN'].includes(normalizeText(words[0]))) words = words.slice(surname);
+    const plain = words.map((word) => normalizeText(word));
+    if (words.length < 2 || words.length > 6 || COMPANY_BREAKERS.has(plain[0]) || plain.some((word) => NOT_NAME.has(word) && !(word === 'HOA' || word === 'TIEN' || word === 'HANG'))) continue;
+    // Phần đuôi còn sót của tên công ty ("… VIET NAM chuyen tien").
+    if (plain.every((word) => GENERIC_WORDS.has(word))) continue;
+    // Viết hoa chữ đầu ở mọi từ (hoặc IN HOA hết); "cu tich nam", "thuan dung" là nội dung, không phải tên.
+    if (words.some((word) => word[0] !== word[0].toUpperCase()) || plain.some((word) => COMPANY_MARKERS.has(word) && word !== 'CONG' && word !== 'TRUONG' && word !== 'NGAN')) continue;
+    return plain.join(' ');
+  }
+  return undefined;
+}
+
+/** Tiền ra: "TKThe 1234567890123_Cty TNHH Thuong Mai ABC| tai Agribank" → tên người nhận đứng ngay sau số tài khoản. */
+const beneficiaryAfterAccount = (description: string) =>
+  /TKThe\s*:?\s*[A-Z\d]{5,}_([\p{L}][^|_]{3,80}?)\s*(?:\||\btai\b)/iu.exec(description)?.[1].trim();
+
+/** Tên là chính công ty (chủ tài khoản) — kể cả viết tắt / dính thêm chữ. */
+export const isOwnCompanyName = (name: string, ownNames: string[]) => !!name.trim() && isOwnName(name, toOwnKeys(ownNames));
+
 /**
  * Chuyển khoản quét QR: tên người chuyển đứng cuối sau "QR - " ("…220349.QR - DAO SY BAU"), không cần họ nằm trong danh sách.
  * Chỉ nhận cụm IN HOA từ hai chữ trở lên, để không ăn cả nội dung kiểu "… Chuyen tien".
@@ -37,11 +72,17 @@ const TITLE_WORDS = new Set(['ANH', 'CHI', 'ONG', 'BA', 'TU', 'TOI']);
 /** Tên người: dừng thêm ở danh xưng. */
 const PERSON_BREAKERS = new Set([...CONTENT_WORDS, 'MR', 'MS', 'MRS', 'ANH', 'CHI', 'ONG', 'BA', 'TU', 'TOI']);
 
-/** Tách các cụm từ viết IN HOA liên tiếp (không chứa chữ số) trong diễn giải. */
+/**
+ * Chuyển khoản "CT tu <TK> <NGƯỜI CHUYỂN> toi <TK> <NGƯỜI NHẬN>". TK nhận có thể là tài khoản định danh
+ * lẫn chữ ("toi 1234567ANBINHPLAZA CTY TNHH …"), nên chỉ cần bắt đầu bằng chữ số.
+ */
+const TRANSFER_PATTERN = /CT tu \d+ (.+?) toi \d\S* (.+?)\s*$/i;
+
+/** Tách các cụm từ viết IN HOA liên tiếp (không chứa chữ số) trong diễn giải; "|" là ranh giới giữa hai cụm. */
 function uppercaseRuns(description: string): string[][] {
   const runs: string[][] = [];
   let current: string[] = [];
-  for (const token of description.split(/[\s.,;:/()#_-]+/)) {
+  for (const token of description.replace(/\|/g, ' | ').split(/[\s.,;:/()#_-]+/)) {
     const plain = stripDiacritics(token);
     const isUpperWord = /^[A-Z&]{2,}$/.test(plain) && token === token.toUpperCase();
     if (isUpperWord) current.push(token);
@@ -52,6 +93,94 @@ function uppercaseRuns(description: string): string[][] {
   }
   if (current.length) runs.push(current);
   return runs;
+}
+
+const STARTS_COMPANY = new Set(['CTY', 'CT', 'CONG', 'CTCP', 'TNHH', 'TCTY', 'DNTN', 'HTX']);
+/** Viết đủ các chữ tắt thông dụng để "TM TONG HOP", "THUONG MAI TONG HOP" và "TMTH" so được với nhau. */
+const spellOut = (name: string) => normalizeText(name).replace(/\bTM\b/g, 'THUONG MAI').replace(/\bDV\b/g, 'DICH VU').replace(/\bXD\b/g, 'XAY DUNG');
+/** Chữ chỉ ngành nghề / địa danh hay gặp trong tên công ty: không đủ để nhận ra riêng một công ty. */
+const GENERIC_WORDS = new Set(['THUONG', 'MAI', 'TONG', 'HOP', 'DICH', 'VU', 'XAY', 'DUNG', 'SAN', 'XUAT', 'NHAP', 'KHAU', 'XNK', 'DAU', 'TU', 'PHAT', 'TRIEN', 'VA', 'VIET', 'NAM', 'HA', 'NOI', 'VAN', 'TAI', 'CONG', 'NGHE', 'KY', 'THUAT']);
+const strippedCache = new Map<string, string>();
+
+/**
+ * Bỏ MỌI chỗ ghi tên công ty chủ quản (đầy đủ, viết tắt, viết liền trong số tài khoản định danh) khỏi diễn giải, thay bằng "|".
+ * Phần còn lại mới dùng để tìm tên người / công ty bên kia → không phụ thuộc tên đó đứng sau ký tự nào.
+ */
+export function stripOwnNames(description: string, ownNames: string[]): string {
+  const cacheKey = [...ownNames, description].join('\n');
+  const cached = strippedCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  const text = description.normalize('NFC')
+    // Dính tiền tố tài khoản định danh: "@VANGUYEN THI …" → "NGUYEN THI …".
+    .replace(/@VA(?=[A-Z]{2})/gi, '| ')
+    .replace(/@/g, ' ')
+    // Ngân hàng ngắt dòng giữa họ: "N GUYEN VAN AN" → "NGUYEN VAN AN".
+    .replace(/(?<![A-Z])([A-Z]) ([A-Z]{3,})(?![A-Z])/g, (all, first: string, rest: string) => (SURNAMES.has(first + rest) ? first + rest : all));
+  const owners = ownNames.map((name) => spellOut(name || '')).map((name) => ({ name, words: nameWords(name) })).filter((own) => own.words.join('').length >= 6);
+  const tokens = [...text.matchAll(/[\p{L}\p{N}]+/gu)].map((match) => ({ start: match.index!, end: match.index! + match[0].length, word: normalizeText(match[0]) }));
+  /** Chữ thứ index nối tiếp chữ trước nó chỉ bằng dấu cách (cùng một cụm). */
+  const joined = (index: number) => index > 0 && index < tokens.length && /^\s+$/.test(text.slice(tokens[index - 1].end, tokens[index].start));
+
+  // Chữ cuối của tên chủ quản (hoặc chữ áp cuối khi bị cắt), hay chữ cái đầu của nó khi viết tắt — loại nhanh các cụm không thể khớp.
+  const canEnd = (word: string) => owners.some((own) => own.words.slice(-2).some((last) => word.endsWith(last) || word.endsWith(last[0]) || last.endsWith(word[0])));
+  const isOwnSpan = (from: number, to: number) => {
+    if (!canEnd(tokens[to - 1].word)) return false;
+    const words = tokens.slice(from, to).map((token) => token.word);
+    const phrase = spellOut(words.join(' '));
+    const company = STARTS_COMPANY.has(words[0]);
+    // Không có "CTY…" ở đầu: phải là trọn một cụm ("NGUYEN AN BINH" là tên người, không phải công ty AN BÌNH).
+    if (!company && ((joined(from) && !COMPANY_BREAKERS.has(tokens[from - 1].word)) || phrase.length < 4)) return false;
+    // Không kết thúc ở chữ loại hình: "PHAN", "THANH" ngay sau tên công ty là họ / tên người, không phải "CỔ PHẦN", "THÀNH VIÊN".
+    if (!nameWords(words[words.length - 1]).length || /\|/.test(text.slice(tokens[from].start, tokens[to - 1].end))) return false;
+    const named = nameWords(phrase);
+    return owners.some((own) => {
+      if (abbreviates(phrase, own.name)) return true;
+      if (!company) return false;
+      // Phần mềm lưu tên viết tắt, sao kê ghi đầy đủ.
+      if (abbreviates(own.name, phrase)) return true;
+      // Tên lưu trong phần mềm ngắn hơn tên trên sao kê ("CTY TNHH TMTH AN BINH PLAZA" / "An Bình Plaza").
+      const extra = named.length - own.words.length;
+      if (extra > 0 && extra <= 4 && own.words.length >= 2 && own.words.every((word, index) => named[extra + index] === word)
+        && !words.some((word, index) => COMPANY_BREAKERS.has(word) && !(index === 0 && word === 'CT'))
+        && !words.some((word, index) => index > 1 && (word === 'CTY' || word === 'CTCP' || (word === 'CONG' && words[index + 1] === 'TY')))) return true;
+      const core = own.words.filter((word) => !GENERIC_WORDS.has(word));
+      // Phần riêng của tên chủ quản đứng sau các chữ chung chung / viết tắt của chính nó ("CTY TNHH TMTH TONG HOP AN BINH PLAZA").
+      const initials = own.words.map((word) => word[0]).join('');
+      const lead = named.slice(0, -core.length);
+      if (core.length >= 2 && core.join('').length >= 8 && core.every((word, index) => named[lead.length + index] === word)
+        && lead.every((word) => GENERIC_WORDS.has(word) || (word.length >= 2 && initials.includes(word)))) return true;
+      // Sao kê cắt mất chữ cuối của tên; chữ đứng ngay sau không được là phần tiếp của tên công ty khác.
+      const kept = own.words.slice(0, -1);
+      const next = tokens[to]?.word;
+      // Đã khớp cả phần chung lẫn từ hai chữ riêng trở lên ("TMTH AN BINH …") thì chắc là chủ quản, đứng trước chữ gì cũng được.
+      const certain = kept.length >= 4 && kept.filter((word) => !GENERIC_WORDS.has(word)).length >= 2;
+      const ended = certain || !joined(to) || SURNAMES.has(next) || COMPANY_BREAKERS.has(next);
+      return ended && kept.length >= 2 && coreNameKey(kept.join(' ')).length >= 6 && abbreviates(phrase, kept.join(' '));
+    });
+  };
+
+  let result = '';
+  let position = 0;
+  for (let index = 0; owners.length && index < tokens.length; index += 1) {
+    const { word, start, end } = tokens[index];
+    let last = -1;
+    // Tên viết liền trong số tài khoản định danh ("1234567ANBINHPLAZA").
+    if (/\d/.test(word) && owners.some((own) => word.includes(own.words.join('')) || word.includes(own.words.slice(-3).join('')) && own.words.slice(-3).join('').length >= 8)) last = index;
+    else if (STARTS_COMPANY.has(word) || owners.some((own) => own.words[0][0] === word[0])) {
+      for (let to = Math.min(tokens.length, index + 16); to > index; to -= 1) {
+        if (isOwnSpan(index, to)) { last = to - 1; break; }
+      }
+    }
+    if (last < 0) continue;
+    result += `${text.slice(position, start)} | `;
+    position = last === index ? end : tokens[last].end;
+    index = last;
+  }
+  result += text.slice(position);
+  if (strippedCache.size >= 20000) strippedCache.clear();
+  strippedCache.set(cacheKey, result);
+  return result;
 }
 
 function nameFromRun(run: string[]): string | null {
@@ -82,6 +211,11 @@ function nameFromRun(run: string[]): string | null {
  * kể cả viết tắt khác loại hình ("CTY HK VINH" = "CTY TNHH HANG KHONG VINH").
  */
 const isOwnName = (candidate: string, ownKeys: string[]) => {
+  if (sameAsOwn(candidate, ownKeys)) return true;
+  // Bắt đầu bằng tên chính chủ, có thể dính thêm chữ phía sau ("CTY TNHH TMTH AN BINH PLAZA tai BIDV…").
+  return stripOwnNames(candidate, ownKeys.map((own) => ownFullNames.get(own) || '')).trimStart().startsWith('|');
+};
+const sameAsOwn = (candidate: string, ownKeys: string[]) => {
   const key = nameKey(candidate);
   const core = coreNameKey(candidate);
   return ownKeys.some((own) => {
@@ -145,7 +279,7 @@ export function extractObjectName(description: string, direction: 'IN' | 'OUT', 
   // Tên bé kèm tên lớp (học phí) thắng mọi cách khác.
   const child = extractChildName(description);
   if (child) return child;
-  const transfer = /CT tu \d+ (.+?) toi \d+ (.+?)\s*$/i.exec(description);
+  const transfer = TRANSFER_PATTERN.exec(description);
   if (transfer) {
     const name = (direction === 'IN' ? transfer[1] : transfer[2]).trim();
     if (name && !isOwnName(name, ownKeys)) return name;
@@ -155,7 +289,10 @@ export function extractObjectName(description: string, direction: 'IN' | 'OUT', 
   const qrPayer = qrPayerOf(description);
   if (qrPayer && !isOwnName(qrPayer, ownKeys)) return qrPayer;
 
-  for (const run of uppercaseRuns(description)) {
+  const named = direction === 'OUT' ? beneficiaryAfterAccount(description) : payerBeforeTransfer(stripOwnNames(description, ownNames));
+  if (named && !isOwnName(named, ownKeys)) return named;
+
+  for (const run of uppercaseRuns(stripOwnNames(description, ownNames))) {
     const name = nameFromRun(run);
     if (name && !isOwnName(name, ownKeys)) return name;
   }
@@ -186,14 +323,16 @@ export function extractAllNames(description: string, ownNames: string[]): string
   };
 
   add(childName);
-  const transfer = /CT tu \d+ (.+?) toi \d+ (.+?)\s*$/i.exec(description);
+  const transfer = TRANSFER_PATTERN.exec(description);
   if (transfer) {
     add(transfer[1]);
     add(transfer[2]);
   }
   add(/BO:\s*([^.]+?)\s*\.\s*Remark/i.exec(description)?.[1]);
   add(qrPayerOf(description));
-  for (const run of uppercaseRuns(description)) {
+  add(beneficiaryAfterAccount(description));
+  add(payerBeforeTransfer(stripOwnNames(description, ownNames)));
+  for (const run of uppercaseRuns(stripOwnNames(description, ownNames))) {
     // Một cụm IN HOA có thể chứa cả tên người đứng trước tên công ty ("NGUYEN VAN A CONG TY X").
     const normalized = run.map((token) => normalizeText(token));
     const markerIndex = normalized.findIndex((_, index) => isMarkerAt(normalized, index));

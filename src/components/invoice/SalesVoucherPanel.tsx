@@ -4,6 +4,8 @@ import { api, downloadFile, errorMessage } from '../../lib/core/api';
 import type { Company } from '../../types/transaction';
 import { Editable } from '../statement/TransactionTable';
 import { VoucherTable } from './VoucherTable';
+import { CatalogBar } from './CatalogBar';
+import { applySalesCatalog, newEntries, type SalesMatchResult } from '../../lib/invoice/catalogMatch';
 import { SALES_AMIS_COLUMNS, SALES_ASP_COLUMNS, SALES_DETAIL_COLUMNS, SALES_SME_COLUMNS, SALES_SUMMARY_COLUMNS, type PurchaseColumn } from '../../lib/invoice/purchaseColumns';
 
 type Row = Record<string, string | number | null>;
@@ -59,6 +61,10 @@ export function SalesVoucherPanel({ jobId, count, companyId }: { jobId: string; 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
+  const [company, setCompany] = useState<Company | null>(null);
+  const [catalog, setCatalog] = useState<{ suppliers: number; customers: number; items: number } | null>(null);
+  const [matchStats, setMatchStats] = useState<SalesMatchResult['stats'] | null>(null);
+  const [catalogFormat, setCatalogFormat] = useState<'ASP' | 'AMIS' | 'SME'>('ASP');
 
   const set = (patch: Partial<Options>) => setOptions((current) => ({ ...current, ...patch }));
   const stockOut = options.withStockOut === 'Có';
@@ -69,8 +75,12 @@ export function SalesVoucherPanel({ jobId, count, companyId }: { jobId: string; 
     try {
       try { localStorage.setItem(KEY, JSON.stringify(options)); } catch { /* bỏ qua */ }
       const customerCodes: Record<string, string> = {};
+      let company: Company | null = null;
       if (companyId) {
         const { data } = await api.get<Company>(`/companies/${companyId}`);
+        company = data;
+        setCompany(data);
+        setCatalog({ suppliers: data.suppliers.length, customers: data.customers.length, items: data.items?.length || 0 });
         // Danh mục khách hàng trước, thiếu thì lấy mã ở danh sách nhà cung cấp (đối tượng vừa mua vừa bán).
         for (const customer of [...data.customers, ...data.suppliers]) {
           const tax = (customer.taxCode || '').replace(/\D/g, '');
@@ -82,7 +92,15 @@ export function SalesVoucherPanel({ jobId, count, companyId }: { jobId: string; 
       }
       const { startNumber, ...rest } = options;
       const { data } = await api.post<{ rows: Row[] }>(`/tax-portal/sync/${jobId}/sales-rows`, { ...rest, startNumber: Number(startNumber) || 1, customerCodes });
-      setRows(data.rows);
+      if (company) {
+        // Mã khách hàng theo MST và mã hàng theo tên + đơn vị tính từ danh mục; không thấy thì tạo mã mới.
+        const matched = applySalesCatalog(data.rows, company.customers, company.suppliers, company.items || []);
+        setRows(matched.rows);
+        setMatchStats(matched.stats);
+      } else {
+        setRows(data.rows);
+        setMatchStats(null);
+      }
     } catch (requestError) {
       setError(await errorMessage(requestError, 'Không tạo được bảng chứng từ bán hàng.'));
     } finally {
@@ -91,6 +109,21 @@ export function SalesVoucherPanel({ jobId, count, companyId }: { jobId: string; 
   }, [companyId, jobId, options]);
 
   useEffect(() => { void load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const fresh = useMemo(() => newEntries(rows), [rows]);
+  const newCustomers = fresh.customers.length;
+
+  const downloadNewItems = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await downloadFile('/export/catalog-templates', { format: catalogFormat, suppliers: [], customers: fresh.customers, items: fresh.items }, `Danh_muc_moi_${catalogFormat}.zip`);
+    } catch (requestError) {
+      setError(await errorMessage(requestError, 'Không tải được danh mục mới.'));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const patchRow = (target: Row, patch: Row) => setRows((current) => current.map((row) => (row === target ? { ...row, ...patch } : row)));
   const patchGroup = (key: string, patch: Row) => setRows((current) => current.map((row) => (groupKey(row) === key ? { ...row, ...patch } : row)));
@@ -145,11 +178,13 @@ export function SalesVoucherPanel({ jobId, count, companyId }: { jobId: string; 
       data={data}
       renderCell={(column, row) => {
         if (readOnly.includes(column.key)) return <td key={column.key} className={`text-slate-600 ${column.type === 'number' ? 'text-right' : ''}`}>{show(row[column.key], column.type)}</td>;
+        const isNewCode = (column.key === 'itemCode' && !!row.catalogNewItem) || (column.key === 'customerCode' && !!row.catalogNewCustomer);
         return (
           <td key={column.key} className={column.type === 'number' ? 'text-right' : ''}>
             <Editable
               value={show(row[column.key], column.type)}
               align={column.type === 'number' ? 'right' : undefined}
+              highlight={isNewCode}
               placeholder="—"
               onChange={(text) => {
                 const value = column.type === 'number' ? parseNumber(text) : text.trim();
@@ -196,8 +231,38 @@ export function SalesVoucherPanel({ jobId, count, companyId }: { jobId: string; 
         </button>
       </div>
 
+      {companyId && (
+        <CatalogBar companyId={companyId} company={company} kinds={['customers', 'items']} busy={busy || loading} onChanged={load} onError={setError}
+          hint={`Nhập file "Danh sách …" xuất từ phần mềm (nhập thêm hoặc thay toàn bộ), hoặc bấm Sửa để sửa trực tiếp. Mã khách hàng lấy theo MST người mua, khách cá nhân theo số CCCD; mã hàng lấy khi trùng tên và đơn vị tính; không có thì tạo mã mới (KH = MST hoặc CCCD, hàng = VT_01, VT_02…).`} />
+      )}
+      {matchStats && (
+        <p className="muted mt-2 text-xs">
+          Khách hàng: {matchStats.customerFound} dòng có mã trong danh mục, {matchStats.customerNew} dòng mã mới (MST hoặc CCCD); người mua không có MST, CCCD giữ nguyên mã.
+          {catalog && catalog.items > 0 ? ` Hàng hóa: ${matchStats.itemFound} dòng khớp danh mục, ${matchStats.itemNew} dòng mã mới VT_xx${matchStats.unitMismatch ? `, ${matchStats.unitMismatch} dòng trùng tên nhưng khác đơn vị tính` : ''}.` : ' Chưa nhập danh sách hàng hóa nên cột mã hàng giữ như hóa đơn.'}
+          {' '}Ô mã mới được tô vàng.
+        </p>
+      )}
       {error && <div className="error-banner mt-3" role="alert">{error}</div>}
       {note && <p className="muted mt-2 text-xs">{note}</p>}
+      {(fresh.items.length > 0 || newCustomers > 0) && (
+        <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+          <span>Cần thêm vào phần mềm: <strong>{newCustomers}</strong> khách hàng mới, <strong>{fresh.items.length}</strong> hàng hóa mới.</span>
+          {(fresh.items.length > 0 || newCustomers > 0) && (
+            <>
+              <select className="cell-select w-24" value={catalogFormat} onChange={(event) => setCatalogFormat(event.target.value as 'ASP' | 'AMIS' | 'SME')} title="Phần mềm nhận file danh mục">
+                <option>ASP</option><option>AMIS</option><option>SME</option>
+              </select>
+              <button className="button button-secondary" disabled={busy || loading} onClick={() => void downloadNewItems()} type="button"><ArrowDownToLine size={15} /> Tải file mẫu danh mục mới (.zip)</button>
+            </>
+          )}
+        </div>
+      )}
+      {fresh.notes.length > 0 && (
+        <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          <p className="font-medium">Ghi chú hàng hóa ({fresh.notes.length}):</p>
+          <ul className="mt-1 list-disc pl-5">{fresh.notes.map((text) => <li key={text}>{text}</li>)}</ul>
+        </div>
+      )}
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
         <div className="tab-switch pill-tabs" role="tablist">

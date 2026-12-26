@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
-import { CompareIcon, IdCardIcon, InvoiceIcon, StatementIcon, SyncIcon, WaveIcon } from './ModuleIcons';
+import { CompareIcon, IdCardIcon, InvoiceIcon, StatementIcon, StockIssueIcon, SyncIcon, WaveIcon } from './ModuleIcons';
 import { BrandLogo } from '../BrandLogo';
 import { api, errorMessage } from '../../lib/core/api';
 import { useAuth } from '../../lib/core/auth';
 import { AccountPanel } from '../account/AccountPanel';
 import { UserMenu } from '../account/UserMenu';
 
-export type ModuleId = 'statement' | 'invoices' | 'invoiceSync' | 'labor' | 'compare';
+export type ModuleId = 'statement' | 'invoices' | 'invoiceSync' | 'labor' | 'compare' | 'stockIssue';
 
 interface Tile {
   id: ModuleId;
@@ -67,6 +67,20 @@ const TILES: Tile[] = [
       'Sửa trên bảng rồi tải Excel theo mẫu',
     ],
     icon: <IdCardIcon />,
+    ready: true,
+    beta: true,
+  },
+  {
+    id: 'stockIssue',
+    title: 'Phiếu xuất kho PDF → Excel',
+    description: 'Đưa cả thư mục phiếu xuất kho PDF (in từ phần mềm của khách) — tool đọc chữ trên phiếu theo mẫu của từng công ty và gộp thành file Excel.',
+    features: [
+      'Mỗi công ty lập mẫu đọc một lần từ 1 phiếu mẫu (tự đoán, hoặc nhờ AI)',
+      'Các lần sau đọc thẳng, không tốn lượt AI',
+      'Đối chiếu dòng Cộng trên phiếu, báo phiếu thiếu / trùng',
+      'Excel: mỗi phiếu một sheet + bảng tổng hợp',
+    ],
+    icon: <StockIssueIcon />,
     ready: true,
     beta: true,
   },

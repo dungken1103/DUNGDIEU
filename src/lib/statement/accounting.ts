@@ -1,6 +1,6 @@
 import type { Accounting, AccountingRule, CatalogObject, Company, Transaction } from '../../types/transaction';
 import { allDayAmountMatches, assignDayAmount, describeLedgerMatch, formatDayAmount, matchIncoming, matchLedger } from './ledger';
-import { buildCatalogIndex, extractAllNames, extractObjectName, findEmployee, generateObjectCode, isEmployeeCode, matchObject } from './objects';
+import { buildCatalogIndex, extractAllNames, extractObjectName, findEmployee, generateObjectCode, isEmployeeCode, isOwnCompanyName, matchObject } from './objects';
 import { nameKey, normalizeText } from '../core/text';
 import { categoryOf, counterAccountOf } from './categories';
 
@@ -51,6 +51,42 @@ export const emptyAccounting = (): Accounting => ({
 
 /** Diễn giải lý do khi người dùng tự chọn đối tượng: "Thu tiền <tên>" (khoản thu) / "Chuyển tiền cho <tên>" (khoản chi), tên theo danh mục. */
 export const objectReason = (direction: 'IN' | 'OUT' | undefined, name: string) => (name.trim() ? `${direction === 'IN' ? 'Thu tiền của' : 'Chuyển tiền cho'} ${name.trim()}` : '');
+
+/** Đối tượng chung cho người mua lẻ ("BÁN HÀNG CHO NGƯỜI TIÊU DÙNG", "Khách lẻ", "Khách không lấy hóa đơn"…). */
+const RETAIL_CUSTOMER = /NGUOI TIEU DUNG|KHACH (HANG )?(LE|VANG LAI)\b|KHONG LAY HOA DON/;
+export const isRetailCustomer = (name: string) => RETAIL_CUSTOMER.test(normalizeText(name));
+const ORGANIZATION = /\b(CTY|CONG TY|CTCP|TNHH|DNTN|HTX|JSC|LTD|CORP|COMPANY|NGAN HANG)\b/;
+
+/**
+ * Tên người chuyển tiền vào: tên sửa tay → tên TK đối ứng / người thụ hưởng → tên tách từ diễn giải (bỏ tên chính chủ).
+ * Tên người viết IN HOA ghi lại dạng "Nguyen Van An"; tên tổ chức giữ nguyên. Không ra tên → ''.
+ */
+/**
+ * Tên bên kia do người dùng / ngân hàng / file lệnh chuyển tiền ghi. Tên đó là chính công ty (ngân hàng ghi tên chủ tài khoản vào cột đối ứng)
+ * thì bỏ qua — đối tượng phải là người chuyển vào / người nhận.
+ */
+export function counterNameOf(transaction: Transaction, ownNames: string[]) {
+  const override = transaction.nameOverride?.split(/\n+|;/)[0]?.trim();
+  if (override) return override;
+  return [transaction.counterName, transaction.beneficiary].map((name) => (name || '').trim()).find((name) => name && !isOwnCompanyName(name, ownNames)) || '';
+}
+
+export function payerNameOf(transaction: Transaction, ownNames: string[]) {
+  const name = (counterNameOf(transaction, ownNames) || extractObjectName(transaction.description, 'IN', ownNames) || '').trim();
+  if (!name || isRetailCustomer(name)) return '';
+  if (name !== name.toUpperCase() || ORGANIZATION.test(normalizeText(name))) return name;
+  return name.toLowerCase().split(/\s+/).map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
+}
+
+/**
+ * Diễn giải lý do theo đối tượng. Khoản thu mà đối tượng là khách lẻ / người tiêu dùng chung → ghi tên người chuyển tiền
+ * ("Thu tiền của Nguyen Van An") thay cho tên đối tượng chung; không tách được tên người chuyển thì vẫn ghi tên đối tượng.
+ */
+export function reasonFor(transaction: Transaction, objectLabel: string, ownNames: string[]) {
+  const direction = directionOf(transaction);
+  const payer = direction === 'IN' && isRetailCustomer(objectLabel) ? payerNameOf(transaction, ownNames) : '';
+  return objectReason(direction, payer || objectLabel);
+}
 
 /**
  * Gợi ý hạch toán cho từng giao dịch: đối tượng theo tên IN HOA khớp danh mục → sổ bán hàng / mua hàng → tên IN HOA → quy tắc,
@@ -159,7 +195,7 @@ function prepareSuggest(transactions: Transaction[], company: Company, ownNames:
       // (1) đối chiếu danh mục KH + NCC (tiền vào: KH trước; tiền ra: NCC trước); (2) chưa ra → tên trong sổ bán / mua.
       // Không ra mã → các bước cũ bên dưới (diễn giải, số tiền, quy tắc) y nguyên.
       // Tên bên kia: cột TK đối ứng của sao kê, hoặc "Người thụ hưởng" lấy từ file lệnh chuyển tiền (tên chính xác hơn diễn giải).
-      const counterName = (transaction.nameOverride?.split(/\n+|;/)[0] || transaction.counterName || transaction.beneficiary || '').trim();
+      const counterName = counterNameOf(transaction, ownNames);
       const counterCatalog = (() => {
         if (!counterName) return null;
         const status = matchObject(counterName, direction, index).status;
@@ -170,7 +206,7 @@ function prepareSuggest(transactions: Transaction[], company: Company, ownNames:
       // Tên đối ứng của ngân hàng và Người thụ hưởng (file lệnh chuyển tiền) cùng khớp danh mục nhưng ra hai mã khác nhau → để người dùng chọn.
       const counterConflict = (() => {
         const beneficiary = transaction.beneficiary?.trim();
-        if (!counterCatalog || !beneficiary || transaction.nameOverride || !transaction.counterName?.trim()) return null;
+        if (!counterCatalog || !beneficiary || transaction.nameOverride || !transaction.counterName?.trim() || isOwnCompanyName(transaction.counterName, ownNames)) return null;
         if (nameKey(beneficiary) === nameKey(counterName)) return null;
         if (matchObject(beneficiary, direction, index).status === 'NONE' && !company.preferredCodes?.[nameKey(beneficiary)]) return null;
         const other = codeFor(beneficiary);
@@ -283,7 +319,7 @@ function prepareSuggest(transactions: Transaction[], company: Company, ownNames:
       // Chưa có đối tượng: xét cả tên TK đối ứng (vd rút tiền về quỹ cho người có tên trong danh sách nhân viên).
       const names = next.objectCode
         ? [next.objectName, next.exportName || ''].filter(Boolean)
-        : [...(transaction.counterName || transaction.beneficiary ? [transaction.counterName || transaction.beneficiary || ''] : []), ...extractAllNames(transaction.description, ownNames)];
+        : [...(counterNameOf(transaction, ownNames) ? [counterNameOf(transaction, ownNames)] : []), ...extractAllNames(transaction.description, ownNames)];
       const employee = findEmployee(names, index);
       if (employee) {
         next.exportName = undefined;
@@ -312,7 +348,7 @@ function prepareSuggest(transactions: Transaction[], company: Company, ownNames:
     if (!next.manual.reason) {
       // Tên theo mã đối tượng trong danh mục; chưa rà ra tên thì lấy tên đã có, cuối cùng lấy chính mã đối tượng.
       const picked = (next.objectCode && index.byCode.get(next.objectCode.toUpperCase())?.name) || next.exportName || next.objectName || next.objectCode;
-      next.reason = rule?.reason || objectReason(direction, picked || '');
+      next.reason = rule?.reason || reasonFor(transaction, picked || '', ownNames);
     }
 
     return { ...transaction, accounting: next };

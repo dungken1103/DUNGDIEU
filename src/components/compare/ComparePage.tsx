@@ -256,7 +256,7 @@ export function ComparePage({ onHome }: { onHome: () => void }) {
         {ready.length >= 2 && (
           <section className="card overflow-x-auto">
             <h3 className="font-bold text-slate-900">Tổng hợp — chênh bao nhiêu và do đâu</h3>
-            <table className="recon-table">
+            <SheetTable sheet="compare-sum" className="recon-table">
               <thead><tr><th className="!text-left">Nguồn</th><th>Số hóa đơn</th><th>Tổng tiền</th><th>Chênh so với gốc</th><th>Do thiếu hóa đơn</th><th>Do thừa hóa đơn</th><th>Do ghi khác số tiền</th><th>Gốc</th></tr></thead>
               <tbody>
                 {ready.map((source, index) => {
@@ -276,7 +276,7 @@ export function ComparePage({ onHome }: { onHome: () => void }) {
                   );
                 })}
               </tbody>
-            </table>
+            </SheetTable>
             {reads.map((read, index) => read.orphans.length > 0 && (
               <details key={ready[index].id} className="mt-2 text-sm text-amber-800">
                 <summary className="cursor-pointer">{names[index]}: {read.orphans.length} dòng không ghi số hóa đơn, tổng {money.format(read.orphans.reduce((sum, item) => sum + item.amount, 0))} đ (không tính trong bảng trên)</summary>

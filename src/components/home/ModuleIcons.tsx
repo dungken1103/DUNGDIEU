@@ -78,6 +78,19 @@ export function CompareIcon({ size }: { size?: number }) {
   );
 }
 
+/** Phiếu xuất kho PDF → Excel: thùng hàng xuất ra, tờ phiếu, mũi tên đỏ. */
+export function StockIssueIcon({ size }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M6.5 17.5 20 11l13.5 6.5v15L20 39 6.5 32.5Z" fill={LIGHT} stroke={BLUE} strokeWidth="2.5" />
+      <path d="M6.5 17.5 20 24l13.5-6.5M20 24v15" stroke={BLUE} strokeWidth="2.2" />
+      <path d="m13 14.3 13.5 6.5" stroke={BLUE} strokeWidth="1.8" />
+      <circle cx="36" cy="34" r="8.5" fill={RED} />
+      <path d="M31.8 34h8M36.6 30.6 40 34l-3.4 3.4" stroke="#fff" strokeWidth="2.3" />
+    </Icon>
+  );
+}
+
 /** Bàn tay chào ở dòng "Xin chào" (thay emoji): nét xanh, vệt vẫy đỏ. */
 export function WaveIcon({ size = 30 }: { size?: number }) {
   return (

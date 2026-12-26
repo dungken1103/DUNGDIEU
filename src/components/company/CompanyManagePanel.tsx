@@ -5,6 +5,7 @@ import { matchesSearch } from '../../lib/core/text';
 import { confirmDialog } from '../../lib/ui/confirm';
 import type { CompanySummary } from '../../types/transaction';
 import { SearchInput } from '../common/SearchInput';
+import { SheetTable } from '../common/SheetTable';
 
 interface TrashItem { id: string; name: string; taxCode: string; deletedAt: string }
 interface Draft { name: string; taxCode: string }
@@ -165,7 +166,7 @@ Công ty được chuyển vào thùng rác ở cuối bảng này, khôi phục
         </div>
 
         <div className="table-scroll mt-3">
-          <table className="transaction-table">
+          <SheetTable sheet="company-manage" className="transaction-table">
             <thead>
               <tr><th className="w-12">STT</th><th className="min-w-[24rem]">Tên công ty</th><th className="w-56">MST</th><th>Ngày tạo</th><th>Khách hàng / NCC</th><th /></tr>
             </thead>
@@ -202,7 +203,7 @@ Công ty được chuyển vào thùng rác ở cuối bảng này, khôi phục
               })}
               {!shown.length && <tr><td className="empty-table" colSpan={6}>Không có công ty nào.</td></tr>}
             </tbody>
-          </table>
+          </SheetTable>
         </div>
 
         {/* Thùng rác */}
@@ -210,7 +211,7 @@ Công ty được chuyển vào thùng rác ở cuối bảng này, khôi phục
           <button className="button button-ghost h-8" onClick={() => setShowTrash(!showTrash)} type="button"><Trash2 size={14} /> Thùng rác ({trash.length})</button>
           {showTrash && (
             <div className="table-scroll mt-2">
-              <table className="transaction-table">
+              <SheetTable sheet="company-manage-2" className="transaction-table">
                 <thead><tr><th>Tên công ty</th><th>MST</th><th>Ngày xóa</th><th /></tr></thead>
                 <tbody>
                   {trash.map((item) => (
@@ -223,7 +224,7 @@ Công ty được chuyển vào thùng rác ở cuối bảng này, khôi phục
                   ))}
                   {!trash.length && <tr><td className="empty-table" colSpan={4}>Thùng rác trống.</td></tr>}
                 </tbody>
-              </table>
+              </SheetTable>
             </div>
           )}
         </div>

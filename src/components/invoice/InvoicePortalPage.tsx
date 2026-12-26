@@ -6,10 +6,15 @@ import { InvoiceSessionBar } from './InvoiceSessionBar';
 import { useAuth } from '../../lib/core/auth';
 import {
   type InvoiceChange, type InvoiceSessionInfo, type SessionResult, type SyncMode, appendToInvoiceSession, deleteInvoiceSession, dropInvoiceSessionMonth,
-  getInvoiceSessionKeepDays, getInvoiceSyncMode, openInvoiceSession, setInvoiceSessionKeepDays, setInvoiceSyncMode,
+  getInvoiceSessionKeepDays, getInvoiceSyncMode, getShowNoXml, getSkipFetched, openInvoiceSession, recordInvoiceRun, restoreInvoiceVersion, setInvoiceSessionKeepDays, setInvoiceSyncMode,
+  setShowNoXml, setSkipFetched,
 } from '../../lib/invoice/invoiceSessions';
-import { ArrowDownToLine, Eye, FileArchive, LayoutGrid, UploadCloud, X } from 'lucide-react';
+import { ArrowDownToLine, ChevronDown, ChevronRight, Eye, FileArchive, LayoutGrid, UploadCloud, X } from 'lucide-react';
 import { BrandLogo } from '../BrandLogo';
+import { Pager } from '../common/Pager';
+
+/** Danh sách hóa đơn: vẽ từng trang (cả nghìn dòng một lúc làm trang chậm). */
+const INVOICE_PAGE_SIZES = [50, 100, 200, 500];
 import { AccountMenu } from '../account/AccountMenu';
 import { api, errorMessage } from '../../lib/core/api';
 import { confirmDialog } from '../../lib/ui/confirm';
@@ -21,12 +26,14 @@ import { ExcelFilterCell, ExcelFilterStatus } from '../common/ExcelFilter';
 import { useExcelFilter } from '../../lib/core/excelFilter';
 import { InvoiceDetailModal, type InvoiceView } from './InvoiceDetailModal';
 import { ExpandableText } from '../common/ExpandableText';
-import { PortalSyncBar, isSyncBusy, type SyncedList } from './PortalSyncBar';
+import { PortalSyncBar, isSyncBusy, type SyncOutcome, type SyncedList } from './PortalSyncBar';
 import { ServerSyncPanel } from './ServerSyncPanel';
+import { SkipFetchedToggle } from './SkipFetchedToggle';
 import { PdfBatchPanel } from './PdfBatchPanel';
 import { SheetTable } from '../common/SheetTable';
 import { ExtensionInstall } from './ExtensionInstall';
 import { InvoiceChangesPanel } from './InvoiceChangesPanel';
+import { InvoiceVersionsPanel } from './InvoiceVersionsPanel';
 
 type Kind = 'purchase' | 'sold';
 
@@ -100,6 +107,14 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
   const [keepDays, setKeepDays] = useState(5);
   // Chế độ lấy hóa đơn, admin chuyển: 'client' = tiện ích trên máy nhân viên; 'server' = máy chủ tự chạy.
   const [syncMode, setSyncMode] = useState<SyncMode>('client');
+  // Bỏ qua hóa đơn phiên đã lấy từ trước (admin bật / tắt, lưu trên máy chủ, mặc định bật). Ref: getSkip đọc giá trị mới nhất.
+  const [skipFetched, setSkipFetchedState] = useState(true);
+  const skipFetchedRef = useRef(true);
+  skipFetchedRef.current = skipFetched;
+  // Thẻ "Không có XML" có hiện với nhân viên không (admin bật / tắt, lưu trên máy chủ, mặc định hiện; admin luôn thấy).
+  const [showNoXml, setShowNoXmlState] = useState(true);
+  /** Thẻ "Không có XML" mặc định thu gọn thành một hàng; bấm mũi tên mới hiện bảng. */
+  const [noXmlOpen, setNoXmlOpen] = useState(false);
   // Hóa đơn của lượt đồng bộ vừa xong: tự tải PDF gốc chỉ cho lượt này, không tải lại các tháng trước của phiên.
   const [pdfInvoices, setPdfInvoices] = useState<PortalInvoice[] | null>(null);
   // Đồng bộ xong có hóa đơn mua vào → mở sẵn bảng Tổng hợp / Chi tiết / ASP / AMIS / SME để xem và sửa trước khi tải.
@@ -141,6 +156,11 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
     [job?.invoices, query],
   );
   const shownInvoices = useMemo(() => excel.apply(searchedInvoices), [excel, searchedInvoices]);
+  const [invoicePage, setInvoicePage] = useState(1);
+  const [invoicePageSize, setInvoicePageSize] = useState(INVOICE_PAGE_SIZES[0]);
+  // Tìm / lọc / đổi phiên → về trang 1; số trang giảm thì không đứng ở trang không còn.
+  useEffect(() => { setInvoicePage(1); }, [query, excel, job?.id]);
+  useEffect(() => { setInvoicePage((page) => Math.min(page, Math.max(1, Math.ceil(shownInvoices.length / invoicePageSize)))); }, [shownInvoices.length, invoicePageSize]);
   // File đã đưa vào từng ô: ô trái = hóa đơn mua vào, ô phải = hóa đơn bán ra.
   const [files, setFiles] = useState<Record<Kind, File[]>>({ purchase: [], sold: [] });
 
@@ -218,6 +238,8 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
   useEffect(() => {
     getInvoiceSessionKeepDays().then(setKeepDays).catch(() => undefined);
     getInvoiceSyncMode().then(setSyncMode).catch(() => undefined);
+    getSkipFetched().then(setSkipFetchedState).catch(() => undefined);
+    getShowNoXml().then(setShowNoXmlState).catch(() => undefined);
     const saved = rememberedSession();
     if (saved.companyId) void chooseSession(saved.companyId, saved.year);
     else setSessionYear(saved.year);
@@ -227,7 +249,12 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
   useEffect(() => {
     // Đang đồng bộ (thanh đồng bộ chạy, có thể hàng giờ) thì KHÔNG đổi chế độ: đổi sang "máy chủ" là gỡ thanh đang chạy khỏi
     // trang giữa chừng (mất nút Dừng, cửa sổ cổng chạy mồ côi). Chạy xong lần hỏi kế tiếp sẽ cập nhật.
-    const refresh = () => { if (!document.hidden && !busyRef.current && !isSyncBusy()) getInvoiceSyncMode().then(setSyncMode).catch(() => undefined); };
+    const refresh = () => {
+      if (document.hidden || busyRef.current || isSyncBusy()) return;
+      getInvoiceSyncMode().then(setSyncMode).catch(() => undefined);
+      getSkipFetched().then(setSkipFetchedState).catch(() => undefined); // admin máy khác bật / tắt → lượt sau theo ngay
+      getShowNoXml().then(setShowNoXmlState).catch(() => undefined);
+    };
     const timer = window.setInterval(refresh, 30_000);
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', refresh);
@@ -285,6 +312,28 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
     }
   };
 
+  const saveSkipFetched = async (skip: boolean) => {
+    const previous = skipFetched;
+    setSkipFetchedState(skip); // phản hồi ngay, lỗi thì trả lại
+    try {
+      setSkipFetchedState(await setSkipFetched(skip));
+    } catch (requestError) {
+      setSkipFetchedState(previous);
+      setError(await errorMessage(requestError, 'Không đổi được cài đặt bỏ qua hóa đơn đã lấy.'));
+    }
+  };
+
+  const saveShowNoXml = async (show: boolean) => {
+    const previous = showNoXml;
+    setShowNoXmlState(show); // phản hồi ngay, lỗi thì trả lại
+    try {
+      setShowNoXmlState(await setShowNoXml(show));
+    } catch (requestError) {
+      setShowNoXmlState(previous);
+      setError(await errorMessage(requestError, 'Không đổi được cài đặt hiện thẻ "Không có XML".'));
+    }
+  };
+
   /** Đọc lại toàn bộ file của cả 2 ô → 1 kết quả (2 sheet Mua vào / Bán ra). */
   const upload = async (next: Record<Kind, File[]>) => {
     setFiles(next);
@@ -334,17 +383,23 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
   };
   /** Tiện ích vừa lấy xong 1 hóa đơn → đưa vào bảng ngay. */
   /** Hóa đơn của loại này đã có XML trong bảng → tiện ích bỏ qua khi chạy lại từ chỗ lỗi (chờ các đợt đang nhập xong đã). */
-  const getSkip = async (kind: Kind, range?: { from: string; to: string }): Promise<string[]> => {
+  const getSkip = async (kind: Kind, range?: { from: string; to: string }, mode: 'xml' | 'detail' = 'xml'): Promise<string[]> => {
     await drain();
+    // Đã lấy = có XML; đợt "chỉ xem chi tiết" thì cả hóa đơn đã xem được chi tiết (lượt trước), không xem lại.
+    // Đợt tải XML vẫn thử lại hóa đơn mới chỉ có chi tiết (lần trước tải XML hỏng) để lấy XML.
+    const fetched = (invoice: PortalInvoice) => !(invoice.detailError && /xml/i.test(invoice.detailError))
+      || (mode === 'detail' && (invoice.lines.length > 0 || !!invoice.detailFetched));
     const keys = (list: PortalInvoice[]) => list
-      .filter((invoice) => invoice.kind === kind && !(invoice.detailError && /xml/i.test(invoice.detailError)))
+      .filter((invoice) => invoice.kind === kind && fetched(invoice))
       .map((invoice) => `${invoice.sellerTaxCode}|${invoice.khhdon}|${invoice.shdon}`);
     // Chạy lại (sau lỗi / tải lại hóa đơn lỗi / "Chạy lại từ chỗ lỗi"): bỏ qua cả hóa đơn PHIÊN đã có XML từ trước lượt này,
     // không chỉ phần lượt này lấy được — nếu không, tiện ích tải lại chúng, và hóa đơn tải lại hỏng sẽ gửi về dòng danh sách
     // trần (không XML) ghi đè bản đầy đủ trong phiên (mergeInvoices: bản mới cùng khóa thắng).
-    if (!range) return keys(sessionCompany ? [...(job?.invoices || []), ...syncedInvoices.current] : syncedInvoices.current);
+    // Admin tắt "bỏ qua hóa đơn đã lấy" → hóa đơn phiên có từ trước KHÔNG bỏ qua (lấy lại hết); chạy lại vẫn bỏ qua phần lượt này vừa lấy.
+    const skipOld = skipFetchedRef.current;
+    if (!range) return keys(sessionCompany && skipOld ? [...(job?.invoices || []), ...syncedInvoices.current] : syncedInvoices.current);
     // Đồng bộ mới: chỉ khi có phiên công ty (bảng được giữ lại); không có phiên thì bảng bị xóa mỗi lượt nên không có gì để bỏ qua.
-    if (!sessionCompany) return [];
+    if (!sessionCompany || !skipOld) return [];
     const day = (dmy: string) => { const [d, m, y] = dmy.split('/').map(Number); return Date.UTC(y, m - 1, d); };
     const [from, to] = [Date.parse(range.from), Date.parse(range.to)];
     return keys((job?.invoices || []).filter((invoice) => { const at = day(invoice.issueDate); return at >= from && at <= to; }));
@@ -371,10 +426,59 @@ export function InvoicePortalPage({ onHome, sync = false }: { onHome: () => void
       }
       const into = !sessionCompany && syncJobId.current ? `?into=${syncJobId.current}` : '';
       const synced = await showRead((await api.post<PortalJob>(`/tax-portal/import${into}`, form)).data);
+      // Đã gộp vào phiên công ty → lấy xong sẽ chụp một bản của phiên (nhớ đúng công ty-năm đã gộp vào).
+      if (sessionCompany) postedRun.current = { companyId: sessionCompany, year: sessionYear, count: (postedRun.current?.count || 0) + 1 };
       // Có phiên: mỗi đợt là 1 lần lấy riêng nên cộng dồn; không có phiên: lần lấy đã gộp sẵn tất cả.
       syncedInvoices.current = sessionCompany ? [...syncedInvoices.current, ...synced.invoices] : synced.invoices;
     } catch (requestError) {
       setError(await errorMessage(requestError, 'Không đọc được danh sách hóa đơn vừa đồng bộ.'));
+    }
+  };
+
+  /** Lượt đồng bộ này đã gộp vào phiên nào, mấy lần (0 / null = chưa lưu gì → không chụp bản). */
+  const postedRun = useRef<{ companyId: string; year: number; count: number } | null>(null);
+  /** Nhật ký của lượt đồng bộ đang chạy (các dòng thanh đồng bộ hiện) — lưu kèm bản của phiên để xem lại. */
+  const runLog = useRef<{ at: number; text: string }[]>([]);
+  /** Đổi số này → thẻ "Các bản đã lấy" tải lại. */
+  const [versionsKey, setVersionsKey] = useState(0);
+  /**
+   * Lượt đồng bộ kết thúc (xong / lỗi / Dừng) mà đã gộp hóa đơn vào phiên → chụp cả bảng thành một bản (để so các lần lấy).
+   * Chờ các đợt đang gửi xong đã; "Chạy lại từ chỗ lỗi" xong lại chụp thêm một bản.
+   */
+  const recordRun = async (result: SyncOutcome) => {
+    await drain();
+    await new Promise((r) => setTimeout(r, 300)); // dòng nhật ký cuối của thanh đồng bộ (vẽ sau) kịp ghi
+    const posted = postedRun.current;
+    const lines = runLog.current.splice(0);
+    if (!posted?.count) return;
+    postedRun.current = null;
+    const clock = (at: number) => new Date(at).toLocaleTimeString('vi-VN', { hour12: false });
+    const log = lines.map((line) => `${clock(line.at)}  ${line.text}`).join('\n');
+    const mode = result.fetchMode === 'detail' ? 'chỉ xem chi tiết' : result.fetchMode === 'xml' ? 'tải XML' : '';
+    const outcome = result.ok ? result.message : `Lỗi: ${result.message.split('\n')[0]}`;
+    const summary = [result.range, mode, skipFetchedRef.current ? '' : 'lấy lại hết', outcome].filter(Boolean).join(' · ');
+    try {
+      await recordInvoiceRun({ companyId: posted.companyId, year: posted.year, summary, ok: result.ok, fetchMode: result.fetchMode, skipFetched: skipFetchedRef.current, log });
+      setVersionsKey((key) => key + 1);
+    } catch { /* không chụp được bản thì thôi — hóa đơn vẫn đã lưu trong phiên */ }
+  };
+
+  /** "Dùng bản này": bảng phiên trở về bản đó. Đang đồng bộ thì không cho (lượt đang chạy sẽ gộp tiếp vào bảng). */
+  const restoreVersion = async (version: { id: string }) => {
+    if (isSyncBusy() || busy) {
+      setError('Đang đồng bộ / đọc hóa đơn — chờ xong rồi hãy dùng lại bản.');
+      return false;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      applySession(await restoreInvoiceVersion<PortalJob>(version.id));
+      return true;
+    } catch (requestError) {
+      setError(await errorMessage(requestError, 'Không dùng lại được bản này.'));
+      return false;
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -516,14 +620,19 @@ Nếu chọn nhầm công ty thì bấm Hủy rồi chọn lại. ${hard ? 'Ch�
                     ? 'Nhân viên đẩy lượt, máy chủ tự đăng nhập và lấy — không cần tiện ích trên máy.'
                     : 'Nhân viên bấm đồng bộ, tiện ích mở cổng trên máy của họ (cách đã chạy ổn).'}
                 </span>
+                <SkipFetchedToggle skip={skipFetched} onChange={(value) => void saveSkipFetched(value)} />
               </div>
             )}
             {syncMode === 'client' ? (
-              <PortalSyncBar onSynced={importSynced} onPartial={importPartial} beforeStart={checkTaxCode} inspect={inspectTaxCode} inspectKey={sessionCompany} getSkip={getSkip} onStart={() => { if (!sessionCompany) setJob(null); syncJobId.current = null; syncedInvoices.current = []; pending.current = []; setSyncedRange(''); setError(''); setPdfOpen(false); }} />
+              <PortalSyncBar onSynced={importSynced} onPartial={importPartial} beforeStart={checkTaxCode} inspect={inspectTaxCode} inspectKey={sessionCompany} getSkip={getSkip}
+                onFinished={(result) => void recordRun(result)}
+                onLogLine={(text) => { if (runLog.current.length < 50_000) runLog.current.push({ at: Date.now(), text }); }}
+                onStart={() => { if (!sessionCompany) setJob(null); syncJobId.current = null; syncedInvoices.current = []; pending.current = []; postedRun.current = null; runLog.current = []; setSyncedRange(''); setError(''); setPdfOpen(false); }} />
             ) : (
               <ServerSyncPanel companyId={sessionCompany} year={sessionYear} onJobDone={() => {
-                // Máy chủ đã tự lưu kết quả vào phiên của công ty → chỉ tải lại dữ liệu bảng, không tải lại cả trang.
+                // Máy chủ đã tự lưu kết quả vào phiên của công ty (và chụp bản) → chỉ tải lại dữ liệu bảng + các bản, không tải lại cả trang.
                 void refreshSessionData();
+                setVersionsKey((key) => key + 1);
               }} />
             )}
             {busy && <div className="flex items-center justify-center gap-2 text-sm text-slate-600"><span className="spinner spinner-dark" /> Đang đọc hóa đơn…</div>}
@@ -564,16 +673,46 @@ Nếu chọn nhầm công ty thì bấm Hủy rồi chọn lại. ${hard ? 'Ch�
         {/* ---- Hóa đơn thay đổi so với lần đồng bộ trước (lịch sử của phiên; không có thay đổi thì ẩn) ---- */}
         {session && <InvoiceChangesPanel changes={changes} companyLabel={String(session.year)} />}
 
-        {/* ---- Hóa đơn không có XML (nằm trên bảng kết quả; không phải lỗi) ---- */}
-        {job && noXmlInvoices.length > 0 && (
+        {/* ---- Các bản đã lấy của phiên: so 2 bản, ghi chú, gắn sao, dùng lại, xóa lẻ ---- */}
+        {session && (
+          <InvoiceVersionsPanel sessionId={session.id} year={session.year} refreshKey={versionsKey} busy={busy}
+            onRestore={restoreVersion}
+            onStarred={(count) => setSession((current) => (current ? { ...current, starred: count } : current))} />
+        )}
+
+        {/* ---- Hóa đơn không có XML (nằm trên bảng kết quả; không phải lỗi). Admin tắt thì nhân viên không thấy thẻ này; admin luôn thấy. ---- */}
+        {job && noXmlInvoices.length > 0 && (showNoXml || isAdmin) && (
           <section className="card overflow-hidden p-0">
-            <div className="p-5 sm:p-6">
-              <p className="eyebrow">KHÔNG CÓ XML</p>
-              <h2>{noXmlInvoices.length.toLocaleString('vi-VN')} hóa đơn không có file XML để tải</h2>
-              <p className="muted mt-1 text-sm">Cổng thuế không có XML cho các hóa đơn này (không phải lỗi). Hóa đơn vẫn nằm trong bảng kết quả bên dưới; dòng hàng chỉ có nếu lấy được ở màn xem hóa đơn của cổng.</p>
+            <div className={`flex flex-wrap items-center justify-between gap-3 px-5 sm:px-6 ${noXmlOpen ? 'py-5' : 'py-3'}`}>
+              <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => setNoXmlOpen((open) => !open)}
+                aria-expanded={noXmlOpen} title={noXmlOpen ? 'Thu gọn' : 'Bấm để xem danh sách'}>
+                {noXmlOpen ? <ChevronDown size={18} className="shrink-0 text-slate-500" /> : <ChevronRight size={18} className="shrink-0 text-slate-500" />}
+                <span className="eyebrow shrink-0">KHÔNG CÓ XML</span>
+                <span className="truncate font-semibold text-slate-800">{noXmlInvoices.length.toLocaleString('vi-VN')} hóa đơn không có file XML để tải</span>
+              </button>
+              {isAdmin && (
+                <div className="flex shrink-0 items-center gap-2">
+                  <div className="flex items-center gap-2 text-sm">
+                    <span className="font-semibold text-slate-700">Nhân viên</span>
+                    <div className="flex rounded-full border border-slate-200 p-1">
+                      <button type="button" onClick={() => void saveShowNoXml(true)}
+                        className={`rounded-full px-3 py-1 text-xs font-semibold transition ${showNoXml ? 'bg-teal-100 text-teal-800' : 'text-slate-600 hover:bg-slate-100'}`}>
+                        Thấy thẻ này
+                      </button>
+                      <button type="button" onClick={() => void saveShowNoXml(false)}
+                        className={`rounded-full px-3 py-1 text-xs font-semibold transition ${!showNoXml ? 'bg-amber-100 text-amber-800' : 'text-slate-600 hover:bg-slate-100'}`}>
+                        Ẩn thẻ này
+                      </button>
+                    </div>
+                  </div>
+                  <span className="muted text-xs">{showNoXml ? 'Mọi người đều thấy.' : 'Đang ẩn với nhân viên.'}</span>
+                </div>
+              )}
             </div>
+            {noXmlOpen && <>
+            <p className="muted -mt-2 px-5 pb-3 text-sm sm:px-6">Cổng thuế không có XML cho các hóa đơn này (không phải lỗi). Hóa đơn vẫn nằm trong bảng kết quả bên dưới; dòng hàng chỉ có nếu lấy được ở màn xem hóa đơn của cổng.</p>
             <div className="table-scroll max-h-80">
-              <table className="transaction-table">
+              <SheetTable sheet="portal-no-xml" className="transaction-table">
                 <thead><tr><th>Loại</th><th>Ký hiệu</th><th>Số</th><th>Ngày lập</th><th>Người bán</th><th>Người mua</th><th className="text-right">Tổng</th><th>Ghi chú</th></tr></thead>
                 <tbody>
                   {noXmlInvoices.map((invoice) => (
@@ -589,8 +728,9 @@ Nếu chọn nhầm công ty thì bấm Hủy rồi chọn lại. ${hard ? 'Ch�
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SheetTable>
             </div>
+            </>}
           </section>
         )}
 
@@ -644,6 +784,7 @@ Nếu chọn nhầm công ty thì bấm Hủy rồi chọn lại. ${hard ? 'Ch�
             <div className="px-5 pb-3">
               <SearchInput className="w-full sm:w-[28rem]" value={query} onChange={setQuery} placeholder="Tìm số HĐ, ký hiệu, MST, người bán / mua, tên hàng hóa, số tiền…" suggestFrom={searchSuggestions} count={shownInvoices.length} total={job.invoices.length} />
               <ExcelFilterStatus state={excel} shown={shownInvoices.length} total={searchedInvoices.length} />
+              {shownInvoices.length > invoicePageSize && <Pager total={shownInvoices.length} page={invoicePage} pageSize={invoicePageSize} onPage={setInvoicePage} unit="hóa đơn" />}
             </div>
             <div className="table-scroll">
               <SheetTable sheet="portal-invoices" className="transaction-table">
@@ -656,7 +797,7 @@ Nếu chọn nhầm công ty thì bấm Hủy rồi chọn lại. ${hard ? 'Ch�
                   </tr>
                 </thead>
                 <tbody>
-                  {shownInvoices.slice(0, 1000).map((invoice) => {
+                  {shownInvoices.slice((invoicePage - 1) * invoicePageSize, invoicePage * invoicePageSize).map((invoice) => {
                     const key = `${invoice.kind}-${invoice.sellerTaxCode}-${invoice.khmshdon}${invoice.khhdon}-${invoice.shdon}`;
 
                     return (
@@ -681,7 +822,9 @@ Nếu chọn nhầm công ty thì bấm Hủy rồi chọn lại. ${hard ? 'Ch�
                 </tbody>
               </SheetTable>
             </div>
-            {shownInvoices.length > 1000 && <div className="table-footer">Hiện 1.000 hóa đơn đầu — gõ tìm để thu hẹp, hoặc tải Bảng kê Excel để xem đủ.</div>}
+            {shownInvoices.length > INVOICE_PAGE_SIZES[0] && (
+              <div className="px-4"><Pager total={shownInvoices.length} page={invoicePage} pageSize={invoicePageSize} onPage={setInvoicePage} onPageSize={(size) => { setInvoicePageSize(size); setInvoicePage(1); }} sizes={INVOICE_PAGE_SIZES} unit="hóa đơn" /></div>
+            )}
             {query.trim() && !shownInvoices.length && <div className="table-footer">Không có hóa đơn nào khớp "{query}".</div>}
                 </>
               );

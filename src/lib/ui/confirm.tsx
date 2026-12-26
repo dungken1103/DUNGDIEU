@@ -60,3 +60,59 @@ export function confirmDialog(input: string | ConfirmOptions): Promise<boolean> 
     root.render(<ConfirmDialog options={options} onDone={done} />);
   });
 }
+
+export type ImportMode = 'append' | 'replace';
+
+function ImportModeDialog({ unit, existing, onDone }: { unit: string; existing: number; onDone: (mode: ImportMode | null) => void }) {
+  const appendRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    appendRef.current?.focus();
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onDone(null); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onDone]);
+  return (
+    <div className="modal-backdrop confirm-backdrop" role="presentation" onClick={() => onDone(null)}>
+      <section className="card confirm-dialog" role="alertdialog" aria-modal="true" aria-label="Cách nhập file" onClick={(event) => event.stopPropagation()}>
+        <div className="flex items-start gap-3">
+          <span className="confirm-icon"><HelpCircle size={20} /></span>
+          <div className="min-w-0">
+            <h2 className="text-base font-bold text-slate-900">Nhập file vào danh sách đang có?</h2>
+            <p className="mt-1.5 text-sm text-slate-600">Đang có {existing.toLocaleString('vi-VN')} {unit}.</p>
+            <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-600">
+              <li><b>Nhập thêm:</b> giữ danh sách cũ; dòng trùng mã thì cập nhật theo file, dòng mới thêm vào.</li>
+              <li><b>Thay toàn bộ:</b> xóa danh sách cũ, chỉ còn các dòng trong file.</li>
+            </ul>
+          </div>
+        </div>
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          <button className="button button-secondary" onClick={() => onDone(null)} type="button">Hủy</button>
+          <button className="button button-danger" onClick={() => onDone('replace')} type="button">Thay toàn bộ</button>
+          <button ref={appendRef} className="button button-primary" onClick={() => onDone('append')} type="button">Nhập thêm</button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/**
+ * Hỏi cách nhập file danh mục / sổ: nhập thêm hay thay toàn bộ. Danh sách đang trống thì không hỏi (thay = thêm).
+ * Trả null khi người dùng hủy.
+ */
+export function askImportMode(existing: number, unit: string): Promise<ImportMode | null> {
+  if (!existing) return Promise.resolve('replace');
+  return new Promise((resolve) => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    let finished = false;
+    const done = (mode: ImportMode | null) => {
+      if (finished) return;
+      finished = true;
+      root.unmount();
+      host.remove();
+      resolve(mode);
+    };
+    root.render(<ImportModeDialog unit={unit} existing={existing} onDone={done} />);
+  });
+}

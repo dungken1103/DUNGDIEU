@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RefreshCw, Square, Server, KeyRound, Users } from 'lucide-react';
+import { RefreshCw, ScrollText, Square, Server, KeyRound, Users } from 'lucide-react';
 import { api, errorMessage } from '../../lib/core/api';
 import { PasswordInput } from '../account/PasswordInput';
 import type { CompanySummary } from '../../types/transaction';
+import { RunnerJobLog } from './RunLog';
+import { SheetTable } from '../common/SheetTable';
 
 /**
  * Lấy hóa đơn từ cổng thuế do MÁY CHỦ chạy (không mở trình duyệt trên máy nhân viên).
@@ -74,6 +76,8 @@ export function ServerSyncPanel({ companyId, year, onJobDone }: {
   const [job, setJob] = useState<JobView | null>(null);
   const [queue, setQueue] = useState<QueueView | null>(null);
   const [pushing, setPushing] = useState(false);
+  /** Đang mở nhật ký lượt của mình (máy chạy gửi lên máy chủ vài giây một lần). */
+  const [showLog, setShowLog] = useState(false);
   const doneRef = useRef<(id: string) => void>();
   doneRef.current = onJobDone;
 
@@ -235,9 +239,15 @@ export function ServerSyncPanel({ companyId, year, onJobDone }: {
       {error && <div className="text-sm font-medium text-red-700" role="alert">{error}</div>}
       {job && (
         <div className={`rounded-lg px-3 py-2 text-sm font-medium ${job.status === 'FAILED' ? 'bg-red-50 text-red-700' : job.status === 'DONE' ? 'bg-green-50 text-green-700' : 'bg-slate-50 text-slate-700'}`}>
-          {myLine()}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="min-w-0 flex-1">{myLine()}</span>
+            <button className={showLog ? 'button button-primary' : 'button button-secondary'} type="button" onClick={() => setShowLog(!showLog)} title="Xem quá trình máy chủ chạy lượt này">
+              <ScrollText size={14} /> {showLog ? 'Ẩn nhật ký' : 'Xem nhật ký'}
+            </button>
+          </div>
         </div>
       )}
+      {job && showLog && <RunnerJobLog key={job.id} jobId={job.id} onClose={() => setShowLog(false)} />}
 
       <div className="space-y-1">
         <div className="flex items-center gap-2 text-sm font-semibold text-slate-600">
@@ -250,7 +260,7 @@ export function ServerSyncPanel({ companyId, year, onJobDone }: {
         {queue && queue.jobs.length === 0 && <p className="muted text-sm">Không có lượt nào đang chạy hay chờ.</p>}
         {queue && queue.jobs.length > 0 && (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+            <SheetTable sheet="server-queue" className="w-full text-sm">
               <thead>
                 <tr className="text-left text-slate-500">
                   <th className="py-1 pr-3">#</th>
@@ -277,7 +287,7 @@ export function ServerSyncPanel({ companyId, year, onJobDone }: {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SheetTable>
           </div>
         )}
       </div>

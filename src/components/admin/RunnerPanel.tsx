@@ -1,13 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
-import { Play, Server, Square, X } from 'lucide-react';
+import { Play, ScrollText, Server, Square, X } from 'lucide-react';
 import { api, errorMessage } from '../../lib/core/api';
 import { PortalSyncBar, isSyncBusy, type AutoJob, type Mode, type SyncedList } from '../invoice/PortalSyncBar';
+import { SkipFetchedToggle } from '../invoice/SkipFetchedToggle';
+import { getSkipFetched, setSkipFetched } from '../../lib/invoice/invoiceSessions';
+import { useAuth } from '../../lib/core/auth';
+import { RunnerJobLog } from '../invoice/RunLog';
 
 type Kind = 'purchase' | 'sold';
 interface ClaimedJob { id: string; username: string; companyName: string; password: string; kinds: Kind[]; from: string; to: string; check: string }
 type Skip = Record<Kind, string[]>;
 /** 1 lượt trong hàng chờ máy chủ (GET /tax-portal/queue — không kèm mật khẩu). phase = dòng tiến độ máy chạy báo gần nhất. */
-interface ServerJob { id: string; companyName: string; username: string; submittedBy?: string; status: 'RUNNING' | 'QUEUED'; queueAhead?: number; phase?: string; done?: number; total?: number; startedAt?: string }
+interface ServerJob { id: string; companyName: string; username: string; submittedBy?: string; status: 'RUNNING' | 'QUEUED'; queueAhead?: number; phase?: string; done?: number; total?: number; startedAt?: string; logLines?: number }
+/** Lượt máy chạy vừa kết thúc (máy chủ giữ 3 giờ) — bấm xem lại nhật ký. */
+interface RecentJob { id: string; companyName: string; username: string; submittedBy?: string; status: string; phase?: string; done?: number; startedAt?: string; finishedAt: string; logLines?: number }
+const RECENT_STATUS: Record<string, { text: string; badge: string }> = {
+  DONE: { text: 'Xong', badge: 'badge-ok' }, FAILED: { text: 'Lỗi', badge: 'badge-error' }, CANCELLED: { text: 'Đã dừng', badge: 'badge-neutral' },
+};
+/** Lượt đang mở nhật ký — nhớ qua F5 (mở lại trang là thấy luôn nhật ký đang chạy tiếp). */
+const LOG_VIEW_KEY = 'soSach.runnerLogJob';
 type FetchMode = 'xml' | 'detail';
 
 const ON_KEY = 'soSach.runnerOn';
@@ -34,6 +45,10 @@ function dropLease() {
 window.addEventListener('pagehide', dropLease);
 const POLL_MS = 10_000; // hỏi việc mỗi 10 giây
 const BEAT_MS = 30_000; // đang chạy: báo "còn sống" mỗi 30 giây (máy chủ coi im lặng 10 phút là mất liên lạc)
+/** Có dòng nhật ký mới thì gửi sớm hơn (mỗi 5 giây) — người xem nhật ký ở tab / máy khác thấy gần như tức thì. */
+const LOG_PUSH_MS = 5_000;
+/** Máy chủ tắt / mạng hỏng: giữ tối đa ngần này dòng chưa gửi (bỏ dòng cũ nhất). */
+const LOG_PENDING_MAX = 3000;
 // Hạn chờ các lệnh gọi máy chủ (axios mặc định chờ mãi): treo 1 lệnh không được làm đứng cả máy chạy.
 const CLAIM_TIMEOUT_MS = 60_000; // nhận việc: máy chủ đọc phiên công ty (CSDL) → cho 1 phút
 const BEAT_TIMEOUT_MS = 20_000; // báo sống: lệnh nhẹ
@@ -85,6 +100,13 @@ export function RunnerPanel({ onClose }: { onClose: () => void }) {
   const [hasExtension, setHasExtension] = useState(extensionReady);
   // Lượt máy chủ đang chạy / chờ — xem được cả khi lượt do TAB / MÁY KHÁC chạy (thanh đồng bộ dưới đây chỉ là của tab này).
   const [serverJobs, setServerJobs] = useState<ServerJob[]>([]);
+  const [recentJobs, setRecentJobs] = useState<RecentJob[]>([]);
+  const [showAllRecent, setShowAllRecent] = useState(false);
+  const [viewing, setViewingState] = useState<string | null>(() => { try { return localStorage.getItem(LOG_VIEW_KEY); } catch { return null; } });
+  const setViewing = (id: string | null) => {
+    setViewingState(id);
+    try { if (id) localStorage.setItem(LOG_VIEW_KEY, id); else localStorage.removeItem(LOG_VIEW_KEY); } catch { /* bỏ qua */ }
+  };
   const [stopping, setStopping] = useState('');
   const [stopError, setStopError] = useState('');
   /** Dừng một lượt trong hàng (kẹt / nghẽn): máy chủ nhả chỗ ngay cho lượt sau; máy chạy đang chạy lượt đó tự dừng ở nhịp báo kế tiếp. */
@@ -104,8 +126,8 @@ Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại l
   };
   useEffect(() => {
     let live = true;
-    const load = () => api.get<{ jobs: ServerJob[] }>('/tax-portal/queue', { timeout: 20_000 })
-      .then(({ data }) => { if (live) setServerJobs(data.jobs || []); })
+    const load = () => api.get<{ jobs: ServerJob[]; recent?: RecentJob[] }>('/tax-portal/queue', { timeout: 20_000 })
+      .then(({ data }) => { if (live) { setServerJobs(data.jobs || []); setRecentJobs(data.recent || []); } })
       .catch(() => undefined);
     void load();
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 5_000);
@@ -130,6 +152,26 @@ Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại l
     const timer = window.setInterval(() => void loadFetchMode(), 30_000); // admin máy khác đổi → máy chạy biết trước lượt kế
     return () => window.clearInterval(timer);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Bỏ qua hóa đơn phiên đã lấy (cài đặt chung trên máy chủ, chỉ admin đổi). Máy chủ tự áp khi giao lượt; ở đây chỉ hiện + đổi.
+  const { isAdmin } = useAuth();
+  const [skipFetched, setSkipFetchedState] = useState(true);
+  useEffect(() => {
+    const load = () => getSkipFetched().then(setSkipFetchedState).catch(() => undefined);
+    void load();
+    const timer = window.setInterval(() => void load(), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const changeSkipFetched = async (skip: boolean) => {
+    const previous = skipFetched;
+    setSkipFetchedState(skip);
+    setFetchModeError('');
+    try {
+      setSkipFetchedState(await setSkipFetched(skip));
+    } catch (error) {
+      setSkipFetchedState(previous);
+      setFetchModeError(await errorMessage(error, 'Không đổi được cài đặt bỏ qua hóa đơn đã lấy.'));
+    }
+  };
   const changeFetchMode = async (mode: FetchMode) => {
     const previous = fetchMode;
     setFetchModeState(mode);
@@ -148,6 +190,8 @@ Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại l
   jobRef.current = job;
   const skip = useRef<Skip>({ purchase: [], sold: [] });
   const lastLine = useRef('');
+  /** Dòng nhật ký của lượt đang chạy chưa gửi lên máy chủ (gửi kèm nhịp báo / lúc báo xong). */
+  const pendingLines = useRef<{ at: number; text: string }[]>([]);
   const queue = useRef<Promise<void>>(Promise.resolve());
   /** Số lần gửi hóa đơn về máy chủ bị lỗi trong lượt đang chạy (phần đó CHƯA vào phiên) → lượt không được báo "Xong". */
   const importErrors = useRef<string[]>([]);
@@ -194,7 +238,8 @@ Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại l
         // Vừa mở trang: lần hỏi việc đầu chạy ngay, có thể trước khi đọc xong cách lấy dữ liệu → lượt đầu chạy nhầm "Tải XML"
         // dù admin đã chọn "Chỉ xem chi tiết". Chưa đọc được thì đọc trước (lỗi thì dùng cách đang hiện).
         if (!fetchModeKnown.current) await loadFetchMode();
-        const { data } = await api.post<{ job: ClaimedJob | null; skip?: Skip }>('/tax-portal/runner/claim', {}, { timeout: CLAIM_TIMEOUT_MS });
+        // Gửi kèm cách lấy của lượt này: "chỉ xem chi tiết" thì máy chủ tính cả hóa đơn đã xem chi tiết là đã lấy (bỏ qua).
+        const { data } = await api.post<{ job: ClaimedJob | null; skip?: Skip }>('/tax-portal/runner/claim', { fetchMode: fetchModeRef.current }, { timeout: CLAIM_TIMEOUT_MS });
         bad = 0;
         if (!live) {
           // Trang vừa chuyển trạng thái trong lúc chờ mà máy chủ đã giao lượt → báo trả ngay, không để lượt đứng "đang chạy".
@@ -206,6 +251,7 @@ Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại l
         // Hóa đơn phiên công ty đã có XML (lượt trước…) → bỏ qua, không tải lại từ đầu.
         skip.current = data.skip || { purchase: [], sold: [] };
         lastLine.current = '';
+        pendingLines.current = [];
         importErrors.current = [];
         startedRef.current = false;
         cutReason.current = '';
@@ -227,20 +273,31 @@ Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại l
     return () => { live = false; clearInterval(timer); };
   }, [on, job]);
 
-  // Đang chạy: báo tiến độ + "còn sống" đều đặn; người đẩy hủy thì bấm Dừng.
+  // Đang chạy: báo tiến độ + "còn sống" đều đặn (kèm các dòng nhật ký mới); người đẩy hủy thì bấm Dừng.
   useEffect(() => {
     if (!job) return;
+    let lastBeat = Date.now();
+    let beating = false;
     const beat = async () => {
+      // Có dòng nhật ký mới → gửi mỗi LOG_PUSH_MS; không có thì chỉ báo sống mỗi BEAT_MS.
+      if (beating || finishing.current || (!pendingLines.current.length && Date.now() - lastBeat < BEAT_MS)) return;
+      beating = true;
+      const lines = pendingLines.current.slice(0, 500);
       try {
-        const { data } = await api.post<{ cancelled: boolean; reason?: string }>(`/tax-portal/runner/${job.id}/progress`, { phase: lastLine.current }, { timeout: BEAT_TIMEOUT_MS });
+        const { data } = await api.post<{ cancelled: boolean; reason?: string }>(`/tax-portal/runner/${job.id}/progress`, { phase: lastLine.current, lines }, { timeout: BEAT_TIMEOUT_MS });
+        lastBeat = Date.now();
+        const sent = new Set(lines); // gửi được mới bỏ (lỗi thì lần sau gửi lại); bỏ đúng các dòng đã gửi
+        pendingLines.current = pendingLines.current.filter((line) => !sent.has(line));
         // Người đẩy hủy, hoặc máy chủ cắt lượt (kẹt / quá giờ / mất liên lạc) → bấm Dừng (1 lần), canh dừng hẳn.
         if (data.cancelled && !cutReason.current) {
           cutReason.current = data.reason || 'Người đẩy đã hủy lượt.';
           setStopKey(Date.now());
         }
-      } catch { /* mạng chập chờn — lần sau báo tiếp (máy chủ chỉ coi là mất liên lạc sau 10 phút) */ }
+      } catch { /* mạng chập chờn — lần sau báo tiếp (máy chủ chỉ coi là mất liên lạc sau 10 phút) */ } finally {
+        beating = false;
+      }
     };
-    const timer = setInterval(() => void beat(), BEAT_MS);
+    const timer = setInterval(() => void beat(), LOG_PUSH_MS);
     return () => clearInterval(timer);
   }, [job]);
 
@@ -306,12 +363,14 @@ Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại l
     finishing.current = true;
     // Gửi hết phần còn lại trước khi báo xong — có hạn chờ (mỗi lần gửi tối đa IMPORT_TIMEOUT_MS; buộc kết thúc thì 30 giây).
     await Promise.race([queue.current, new Promise((r) => setTimeout(r, forced ? 30_000 : IMPORT_TIMEOUT_MS + 60_000))]);
+    await new Promise((r) => setTimeout(r, 300)); // để các dòng nhật ký cuối của thanh đồng bộ (vẽ sau) kịp vào hàng gửi
     // Máy chủ đã cắt lượt (kẹt / quá giờ / mất liên lạc) → ghi đúng lý do thay cho "Đã dừng.".
     if (!result.ok && cutReason.current && !forced) result = { ok: false, message: `${cutReason.current}\n${result.message}` };
     // Có đợt hóa đơn gửi về máy chủ bị lỗi → phần đó chưa vào phiên: không báo "Xong", báo lỗi để người đẩy chạy lại.
     const lost = importErrors.current.splice(0);
     if (lost.length) result = { ok: false, message: `${result.ok ? '' : `${result.message}\n`}${lost.length} lần gửi hóa đơn về máy chủ bị lỗi (phần đó CHƯA lưu vào phiên — đẩy lại lượt này): ${lost[0]}` };
-    try { await api.post(`/tax-portal/runner/${current.id}/finish`, { ok: result.ok, error: result.ok ? undefined : result.message, summary: result.ok ? result.message : undefined }, { timeout: FINISH_TIMEOUT_MS }); } catch { /* máy chủ tự coi là mất liên lạc sau 10 phút */ }
+    const lines = pendingLines.current.splice(0).slice(-LOG_PENDING_MAX); // các dòng nhật ký chưa kịp gửi
+    try { await api.post(`/tax-portal/runner/${current.id}/finish`, { ok: result.ok, error: result.ok ? undefined : result.message, summary: result.ok ? result.message : undefined, lines }, { timeout: FINISH_TIMEOUT_MS }); } catch { /* máy chủ tự coi là mất liên lạc sau 10 phút */ }
     setHistory((list) => [{ at: new Date().toLocaleTimeString('vi-VN'), text: `${current.companyName || current.username}: ${result.message.split('\n')[0]}`, ok: result.ok }, ...list].slice(0, 30));
     setAuto(null); // bỏ mật khẩu khỏi trang
     setJob(null);
@@ -367,6 +426,7 @@ Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại l
           </span>
           {fetchModeError && <span className="text-sm font-medium text-red-700">{fetchModeError}</span>}
         </div>
+        {isAdmin && <div className="mt-3"><SkipFetchedToggle skip={skipFetched} onChange={(value) => void changeSkipFetched(value)} /></div>}
 
         <div className="mt-4">
           <PortalSyncBar
@@ -374,6 +434,11 @@ Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại l
             stopKey={stopKey}
             onStart={() => { startedRef.current = true; }}
             onLine={(text) => { lastLine.current = text; }}
+            onLogLine={(text) => {
+              if (!jobRef.current) return; // rảnh (không có lượt) thì không gửi
+              pendingLines.current.push({ at: Date.now(), text });
+              if (pendingLines.current.length > LOG_PENDING_MAX) pendingLines.current.splice(0, pendingLines.current.length - LOG_PENDING_MAX);
+            }}
             onFinished={(result) => void finished(result)}
             onPartial={(list) => void send([list])}
             onSynced={async (lists) => { await send(lists); }}
@@ -384,6 +449,7 @@ Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại l
         {serverJobs.length > 0 && (
           <div className="mt-4 space-y-2 text-sm">
             <div className="font-semibold text-slate-700">Lượt trên máy chủ (tự làm mới mỗi 5 giây)</div>
+            <div className="muted text-xs">Bấm <b>Xem nhật ký</b> để theo dõi quá trình chạy của lượt — xem được cả lượt chạy ở tab / máy khác, F5 không mất.</div>
             {stopError && <div className="text-sm font-medium text-red-700">{stopError}</div>}
             {serverJobs.map((row) => {
               const mine = job?.id === row.id;
@@ -397,13 +463,52 @@ Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại l
                     {row.status === 'RUNNING' && <span className="text-slate-500">{mine ? 'chạy ở tab này' : 'chạy ở tab / máy khác'}{since !== null ? ` · ${since} phút` : ''}</span>}
                     {row.total ? <span className="text-slate-600">{row.done || 0}/{row.total} hóa đơn</span> : row.done ? <span className="text-slate-600">đã lưu {row.done} hóa đơn</span> : null}
                     {row.submittedBy && <span className="text-slate-400">· {row.submittedBy} đẩy</span>}
-                    <button className="button button-secondary ml-auto" disabled={stopping === row.id} onClick={() => void stopServerJob(row)} type="button" title="Dừng lượt này để các đơn vị sau không bị nghẽn"><Square size={14} /> {stopping === row.id ? 'Đang dừng…' : 'Dừng'}</button>
+                    <div className="ml-auto flex items-center gap-1">
+                      <button className={viewing === row.id ? 'button button-primary' : 'button button-secondary'} onClick={() => setViewing(viewing === row.id ? null : row.id)} type="button"
+                        title="Xem quá trình chạy của lượt này (tự cập nhật)"><ScrollText size={14} /> {viewing === row.id ? 'Ẩn nhật ký' : `Xem nhật ký${row.logLines ? ` (${row.logLines})` : ''}`}</button>
+                      <button className="button button-secondary" disabled={stopping === row.id} onClick={() => void stopServerJob(row)} type="button" title="Dừng lượt này để các đơn vị sau không bị nghẽn"><Square size={14} /> {stopping === row.id ? 'Đang dừng…' : 'Dừng'}</button>
+                    </div>
                   </div>
                   {row.phase && <div className="mt-1 break-words text-slate-600">{row.phase}</div>}
+                  {viewing === row.id && <RunnerJobLog jobId={row.id} onClose={() => setViewing(null)} />}
                 </div>
               );
             })}
           </div>
+        )}
+
+        {recentJobs.length > 0 && (
+          <div className="mt-4 space-y-2 text-sm">
+            <div className="font-semibold text-slate-700">Lượt vừa xong (máy chủ giữ nhật ký 3 giờ; sau đó xem ở thẻ "Các bản đã lấy" của phiên công ty)</div>
+            {(showAllRecent ? recentJobs : recentJobs.slice(0, 5)).map((row) => {
+              const state = RECENT_STATUS[row.status] || { text: row.status, badge: 'badge-neutral' };
+              return (
+                <div key={row.id} className="rounded-lg border border-slate-200 p-3">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="font-semibold text-slate-800">{row.companyName || row.username}</span>
+                    <span className="text-slate-500">MST {row.username}</span>
+                    <span className={`badge ${state.badge}`}>{state.text}</span>
+                    <span className="text-slate-500">{new Date(row.finishedAt).toLocaleTimeString('vi-VN', { hour12: false })}</span>
+                    {row.done ? <span className="text-slate-600">lấy thêm {row.done} hóa đơn</span> : null}
+                    {row.submittedBy && <span className="text-slate-400">· {row.submittedBy} đẩy</span>}
+                    <button className={`${viewing === row.id ? 'button button-primary' : 'button button-secondary'} ml-auto`} onClick={() => setViewing(viewing === row.id ? null : row.id)} type="button">
+                      <ScrollText size={14} /> {viewing === row.id ? 'Ẩn nhật ký' : `Xem nhật ký${row.logLines ? ` (${row.logLines})` : ''}`}
+                    </button>
+                  </div>
+                  {row.phase && <div className="mt-1 break-words text-slate-600">{row.phase}</div>}
+                  {viewing === row.id && <RunnerJobLog jobId={row.id} onClose={() => setViewing(null)} />}
+                </div>
+              );
+            })}
+            {recentJobs.length > 5 && (
+              <button className="link-button" onClick={() => setShowAllRecent(!showAllRecent)} type="button">{showAllRecent ? 'Thu gọn' : `Xem cả ${recentJobs.length} lượt`}</button>
+            )}
+          </div>
+        )}
+
+        {/* Lượt đang xem không còn trong danh sách (vừa hết hạn / chuyển nhóm giữa 2 lần làm mới) → vẫn hiện nhật ký riêng. */}
+        {viewing && !serverJobs.some((row) => row.id === viewing) && !(showAllRecent ? recentJobs : recentJobs.slice(0, 5)).some((row) => row.id === viewing) && (
+          <RunnerJobLog jobId={viewing} onClose={() => setViewing(null)} onGone={() => setViewing(null)} />
         )}
 
         {history.length > 0 && (

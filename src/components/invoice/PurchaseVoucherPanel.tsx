@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownToLine, RefreshCw, Upload } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ArrowDownToLine, RefreshCw } from 'lucide-react';
 import { api, downloadFile, errorMessage } from '../../lib/core/api';
 import type { Company } from '../../types/transaction';
 import { Editable } from '../statement/TransactionTable';
 import { VoucherTable } from './VoucherTable';
+import { CatalogBar } from './CatalogBar';
 import { applyCatalog, newEntries, type MatchResult } from '../../lib/invoice/catalogMatch';
 import {
   AMIS_COLUMNS, ASP_COLUMNS, DETAIL_COLUMNS, SME_NO_STOCK_COLUMNS, SME_STOCK_COLUMNS, SUMMARY_COLUMNS, type PurchaseColumn,
@@ -79,12 +80,10 @@ export function PurchaseVoucherPanel({ jobId, count, companyId }: { jobId: strin
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
+  const [company, setCompany] = useState<Company | null>(null);
   const [catalog, setCatalog] = useState<{ suppliers: number; customers: number; items: number } | null>(null);
   const [matchStats, setMatchStats] = useState<MatchResult['stats'] | null>(null);
   const [catalogFormat, setCatalogFormat] = useState<'ASP' | 'AMIS' | 'SME'>('ASP');
-  const supplierInput = useRef<HTMLInputElement>(null);
-  const customerInput = useRef<HTMLInputElement>(null);
-  const itemInput = useRef<HTMLInputElement>(null);
 
   const set = (patch: Partial<Options>) => setOptions((current) => ({ ...current, ...patch }));
   const stockOption = options.purchaseType !== NO_STOCK;
@@ -100,6 +99,7 @@ export function PurchaseVoucherPanel({ jobId, count, companyId }: { jobId: strin
       if (companyId) {
         const { data } = await api.get<Company>(`/companies/${companyId}`);
         company = data;
+        setCompany(data);
         setCatalog({ suppliers: data.suppliers.length, customers: data.customers.length, items: data.items?.length || 0 });
         for (const supplier of data.suppliers) {
           const tax = (supplier.taxCode || '').replace(/\D/g, '');
@@ -128,31 +128,6 @@ export function PurchaseVoucherPanel({ jobId, count, companyId }: { jobId: strin
   }, [companyId, jobId, options]);
 
   useEffect(() => { void load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  /** Nạp danh sách nhà cung cấp / khách hàng / hàng hóa của công ty (cùng file xuất từ phần mềm kế toán) rồi tính lại mã. */
-  const importCatalog = async (kind: 'suppliers' | 'customers' | 'items', file: File) => {
-    if (!companyId) return;
-    setBusy(true);
-    setError('');
-    try {
-      const form = new FormData();
-      form.append('file', file);
-      await api.post(kind === 'items' ? `/companies/${companyId}/catalog-items` : `/companies/${companyId}/catalog/${kind}`, form);
-      await load();
-    } catch (requestError) {
-      setError(await errorMessage(requestError, 'Không nhập được file danh mục.'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const catalogInput = (kind: 'suppliers' | 'customers' | 'items', ref: React.RefObject<HTMLInputElement>) => (
-    <input ref={ref} className="hidden" type="file" accept=".xlsx,.xls" onChange={(event) => {
-      const file = event.target.files?.[0];
-      if (file) void importCatalog(kind, file);
-      event.target.value = '';
-    }} />
-  );
 
   const fresh = useMemo(() => newEntries(rows), [rows]);
 
@@ -300,14 +275,8 @@ export function PurchaseVoucherPanel({ jobId, count, companyId }: { jobId: strin
       </div>
 
       {companyId && (
-        <div className="mt-3 flex flex-wrap items-center gap-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
-          <span className="font-medium text-slate-700">Danh mục của công ty:</span>
-          <button className="link-button" disabled={busy || loading} onClick={() => supplierInput.current?.click()} type="button"><Upload size={13} /> Nhà cung cấp ({catalog?.suppliers ?? 0})</button>
-          <button className="link-button" disabled={busy || loading} onClick={() => itemInput.current?.click()} type="button"><Upload size={13} /> Hàng hóa, dịch vụ ({catalog?.items ?? 0})</button>
-          <button className="link-button" disabled={busy || loading} onClick={() => customerInput.current?.click()} type="button" title="Khách hàng cũng được dùng để tìm mã khi nhà cung cấp đồng thời là khách"><Upload size={13} /> Khách hàng ({catalog?.customers ?? 0})</button>
-          {catalogInput('suppliers', supplierInput)}{catalogInput('items', itemInput)}{catalogInput('customers', customerInput)}
-          <span className="muted text-xs">Nhập file "Danh sách …" xuất từ phần mềm. Mã nhà cung cấp lấy theo MST; mã hàng lấy khi trùng tên và đơn vị tính; không có thì tạo mã mới (NCC = MST, hàng = VT_01, VT_02…).</span>
-        </div>
+        <CatalogBar companyId={companyId} company={company} kinds={['suppliers', 'items', 'customers']} busy={busy || loading} onChanged={load} onError={setError}
+          hint={`Nhập file "Danh sách …" xuất từ phần mềm (nhập thêm hoặc thay toàn bộ), hoặc bấm Sửa để sửa trực tiếp. Mã nhà cung cấp lấy theo MST; mã hàng lấy khi trùng tên và đơn vị tính; không có thì tạo mã mới (NCC = MST, hàng = VT_01, VT_02…). Khách hàng cũng được dùng để tìm mã khi nhà cung cấp đồng thời là khách.`} />
       )}
       {matchStats && (
         <p className="muted mt-2 text-xs">

@@ -100,7 +100,7 @@ export function SystemUpdatePanel({ onClose }: { onClose: () => void }) {
   }, [status]);
 
   const start = async () => {
-    if (!(await confirmDialog({ title: 'Cập nhật máy chủ', message: 'Cập nhật máy chủ lên bản mới nhất?\n\nWeb sẽ tạm ngắt khoảng 1–3 phút, mọi người đang dùng bị ngắt. Dữ liệu được sao lưu trước; bản mới lỗi thì máy tự quay lại bản cũ.', confirmText: 'Cập nhật' }))) return;
+    if (!(await confirmDialog({ title: 'Cập nhật máy chủ', message: 'Cập nhật máy chủ lên bản mới nhất?\n\nWeb sẽ tạm ngắt khoảng 1–3 phút, mọi người đang dùng bị ngắt. Bấm nút này là cập nhật NGAY: lượt máy chạy đang lấy hóa đơn và các lượt đang chờ sẽ mất, phải đẩy lại. Dữ liệu được sao lưu trước; bản mới lỗi thì máy tự quay lại bản cũ.', confirmText: 'Cập nhật' }))) return;
     setError('');
     wasRunning.current = true;
     try {
@@ -165,7 +165,7 @@ export function SystemUpdatePanel({ onClose }: { onClose: () => void }) {
             {schedule && (
               <div className="rounded-lg border border-slate-200 p-3 text-sm">
                 <div className="font-semibold text-slate-800">Tự cập nhật</div>
-                <p className="muted mt-1">Mỗi lần cập nhật web tắt 1–3 phút, người đang đồng bộ hóa đơn sẽ bị ngắt. Tắt hoặc dời giờ khỏi lúc mọi người đang làm (vd. giờ trưa).</p>
+                <p className="muted mt-1">Mỗi lần cập nhật web tắt 1–3 phút, người đang dùng web sẽ bị ngắt, nên chọn giờ ít người làm (vd. giờ trưa). Đến giờ mà máy chạy hóa đơn còn lượt thì máy chủ chờ chạy xong hết rồi mới cập nhật.</p>
                 <label className="mt-2 flex items-center gap-2">
                   <input type="checkbox" checked={schedule.enabled} disabled={savingSchedule || running} onChange={(event) => void saveSchedule(event.target.checked, time)} />
                   <span>Tự cập nhật khi có bản mới</span>

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, Eye, Filter } from 'lucide-react';
 import { ExpandableText } from '../common/ExpandableText';
 import type { Accounting, Company, Invoice, ObjectStatus, TableMode, Transaction, VoucherType } from '../../types/transaction';
-import { CASH_ACCOUNT, applyCategory, directionOf, emptyAccounting, objectReason } from '../../lib/statement/accounting';
+import { CASH_ACCOUNT, applyCategory, directionOf, emptyAccounting, isRetailCustomer, objectReason, reasonFor } from '../../lib/statement/accounting';
 import { categoriesFor, categoryOf, suggestCategory, usesSourceBankName } from '../../lib/statement/categories';
 import { invoiceLabel } from '../../lib/invoice/invoices';
 import { buildCatalogIndex, extractAllNames } from '../../lib/statement/objects';
@@ -112,9 +112,36 @@ export function TransactionTable({
   const hasBeneficiary = useMemo(() => transactions.some((item) => item.beneficiary), [transactions]);
   const hasCounter = useMemo(() => transactions.some((item) => item.counterName || item.counterAccount), [transactions]);
   const objectOptions = useMemo(
-    () => (company ? [...company.customers, ...company.suppliers, ...(company.employees || [])] : []),
-    [company],
+    () => {
+      if (!company) return [];
+      // Danh mục trước, rồi mã có trong sổ bán / mua, rồi mã mới của chính sao kê này (chưa nhập danh mục vẫn có gợi ý khi gõ).
+      const list = new Map<string, { code: string; name: string }>();
+      const add = (code: string | undefined, name: string | undefined) => {
+        const key = code?.trim().toUpperCase();
+        if (key && !list.has(key)) list.set(key, { code: code!.trim(), name: name || '' });
+      };
+      for (const object of [...company.customers, ...company.suppliers, ...(company.employees || [])]) add(object.code, object.name);
+      for (const entry of [...(company.sales || []), ...(company.purchases || [])]) add(entry.code, entry.name);
+      for (const item of transactions) add(item.accounting?.objectCode, item.accounting?.exportName || item.accounting?.objectName);
+      return [...list.values()];
+    },
+    [company, transactions],
   );
+  /** Gợi ý chọn nhanh cho dòng chưa xác định: khách lẻ / người tiêu dùng (tiền vào) và các mã dùng nhiều nhất trong sao kê, cùng chiều tiền. */
+  const quickCodes = useMemo(() => {
+    const names = new Map(objectOptions.map((object) => [object.code.toUpperCase(), object]));
+    const pick = (direction: 'IN' | 'OUT') => {
+      const counts = new Map<string, number>();
+      for (const item of transactions) {
+        const code = item.accounting?.objectCode?.trim().toUpperCase();
+        if (code && directionOf(item) === direction) counts.set(code, (counts.get(code) || 0) + 1);
+      }
+      const retail = direction === 'IN' ? objectOptions.filter((object) => isRetailCustomer(object.name)).slice(0, 5).map((object) => object.code.toUpperCase()) : [];
+      const frequent = [...counts].filter(([, count]) => count > 1).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([code]) => code);
+      return [...new Set([...retail, ...frequent])].map((code) => names.get(code)).filter((object): object is { code: string; name: string } => !!object);
+    };
+    return { IN: pick('IN'), OUT: pick('OUT') };
+  }, [objectOptions, transactions]);
 
   // Loại phiếu sẽ xuất của từng dòng (cùng cách tính với lúc xuất file).
   const catalog = useMemo(() => buildCatalogIndex(company), [company]);
@@ -280,6 +307,11 @@ export function TransactionTable({
           const { reason: _reason, ...withoutReason } = patch;
           rowPatch = withoutReason;
         }
+        // Áp mã cho các dòng cùng tên: diễn giải tính lại theo người chuyển của từng dòng, không chép của dòng đang sửa.
+        if (item.id !== id && manual.object && rowPatch.reason !== undefined) {
+          const code = (rowPatch.objectCode || '').trim();
+          rowPatch = { ...rowPatch, reason: reasonFor(original, code ? catalog.byCode.get(code.toUpperCase())?.name || code : '', ownNames) };
+        }
         // Dòng cùng tên nhưng CHƯA có đối tượng: không chép TK Nợ / Có sang (không có đối tượng thì không gán TK, vd 331).
         if (item.id !== id && !item.accounting.objectCode?.trim() && !rowPatch.objectCode?.trim()) {
           const { debitAccount: _debit, creditAccount: _credit, ...rest } = rowPatch;
@@ -321,7 +353,7 @@ export function TransactionTable({
     const source = transactions.find((item) => item.id === id);
     const name = code.trim() ? catalog.byCode.get(code.trim().toUpperCase())?.name || code.trim() : '';
     // Chọn đối tượng tay → diễn giải lý do tự là "Thu tiền của / Chuyển tiền cho <tên trong danh mục>" (chưa ra tên thì ghi mã) (bỏ chọn thì xóa diễn giải tự sinh).
-    updateAccounting(id, { objectCode: code.trim(), objectStatus: code.trim() ? 'MANUAL' : 'NONE', candidates: [], exportName: undefined, reason: objectReason(source ? directionOf(source) : undefined, name) }, { object: true });
+    updateAccounting(id, { objectCode: code.trim(), objectStatus: code.trim() ? 'MANUAL' : 'NONE', candidates: [], exportName: undefined, reason: source ? reasonFor(source, name, ownNames) : objectReason(undefined, name) }, { object: true });
   };
 
   const duplicateCount = transactions.filter((transaction) => transaction.duplicateOf).length;
@@ -416,7 +448,7 @@ export function TransactionTable({
       </div>
 
       <datalist id="object-codes">
-        {objectOptions.map((object) => <option key={`${object.kind}-${object.code}`} value={object.code}>{object.name}</option>)}
+        {objectOptions.map((object) => <option key={object.code} value={object.code}>{object.name}</option>)}
       </datalist>
 
       <div className="table-scroll">
@@ -521,9 +553,14 @@ export function TransactionTable({
                     <td className="text-right text-emerald-700">{transaction.creditAmount ? formatMoney(transaction.creditAmount) : ''}</td>
                     <td className="text-right text-rose-700">{transaction.debitAmount ? formatMoney(transaction.debitAmount) : ''}</td>
                     <td className="min-w-40 max-w-56">
+                      {/* Dòng chưa có hạch toán (gợi ý chưa chạy / lỗi) vẫn nhập tay mã được, như ô TK Nợ / Có. */}
+                      {!accounting && <CodeInput onCommit={(value) => setObjectCode(transaction.id, value)} />}
                       {accounting && (
                         <>
-                          {/* Nhiều mã cùng khớp: chọn nhanh trong gợi ý, hoặc gõ tay mã khác ở ô bên dưới. */}
+                          {/* Chưa có mã: gõ thẳng mã đã biết, không cần chọn gợi ý trước. Nhiều mã cùng khớp thì có thêm danh sách gợi ý bên dưới. */}
+                          {accounting.objectCode
+                            ? <Editable value={accounting.objectCode} list="object-codes" placeholder="Nhập mã" onChange={(value) => setObjectCode(transaction.id, value)} />
+                            : <CodeInput onCommit={(value) => setObjectCode(transaction.id, value)} />}
                           {accounting.objectStatus === 'AMBIGUOUS' && !accounting.objectCode && (
                             <select
                               className="cell-select"
@@ -535,13 +572,18 @@ export function TransactionTable({
                                 if (code && accounting.objectName) onPreferCode(accounting.objectName, code);
                               }}
                             >
-                              <option value="">Chọn đối tượng…</option>
+                              <option value="">hoặc chọn gợi ý…</option>
                               {accounting.candidates.map((code) => (
                                 <option key={code} value={code}>{code}{catalog.byCode.get(code.toUpperCase()) ? ` — ${catalog.byCode.get(code.toUpperCase())!.name}` : ''}</option>
                               ))}
                             </select>
                           )}
-                          <Editable value={accounting.objectCode} list="object-codes" placeholder={accounting.objectStatus === 'AMBIGUOUS' ? 'hoặc nhập mã khác' : 'Nhập mã'} onChange={(value) => setObjectCode(transaction.id, value)} />
+                          {!accounting.objectCode && accounting.objectStatus !== 'AMBIGUOUS' && quickCodes[directionOf(transaction)].length > 0 && (
+                            <select className="cell-select" value="" title="Khách lẻ và các mã dùng nhiều trong sao kê này" onChange={(event) => setObjectCode(transaction.id, event.target.value)}>
+                              <option value="">hoặc chọn gợi ý…</option>
+                              {quickCodes[directionOf(transaction)].map((object) => <option key={object.code} value={object.code}>{object.code}{object.name ? ` — ${object.name}` : ''}</option>)}
+                            </select>
+                          )}
                           <span className={`badge ${statusClass}`} title={accounting.ledgerRef}>{statusLabel}</span>
                           {accounting.exportName && <ExpandableText className="text-[10px] font-semibold text-emerald-700" prefix="Tên trong sổ: " text={accounting.exportName} />}
                           {accounting.ledgerRef && <ExpandableText className="text-[10px] text-slate-500" text={accounting.ledgerRef} />}
@@ -642,6 +684,27 @@ function CounterCell({ transaction }: { transaction: Transaction }) {
       {transaction.counterName && <ExpandableText textClassName="font-medium text-sky-800" text={transaction.counterName} />}
       {transaction.counterAccount && <div className="text-[11px] text-slate-500">{transaction.counterAccount}</div>}
     </div>
+  );
+}
+
+/** Ô gõ thẳng mã đối tượng (luôn hiện khi dòng chưa có mã): Enter hoặc rời ô là lưu; gõ sẽ gợi ý theo danh mục. */
+function CodeInput({ onCommit }: { onCommit: (code: string) => void }) {
+  const [draft, setDraft] = useState('');
+  return (
+    <input
+      aria-label="Nhập mã đối tượng"
+      className="mb-1 w-full rounded border border-slate-300 bg-white px-2 py-1 text-[13px]"
+      list="object-codes"
+      placeholder="Nhập mã…"
+      title="Gõ mã đã biết rồi Enter — không cần chọn gợi ý"
+      value={draft}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => { if (draft.trim()) onCommit(draft.trim()); }}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') event.currentTarget.blur();
+        if (event.key === 'Escape') setDraft('');
+      }}
+    />
   );
 }
 

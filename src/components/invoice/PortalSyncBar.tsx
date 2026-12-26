@@ -200,7 +200,10 @@ export const isSyncBusy = () => activeBar !== null;
  * Web gửi lệnh qua window.postMessage → bridge.js của tiện ích → tiện ích tự đăng nhập cổng (tự điền captcha), tra cứu,
  * gửi danh sách về. Mật khẩu KHÔNG lưu: gõ mỗi lần, chuyển cho tiện ích rồi xóa khỏi ô.
  */
-export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspect, inspectKey, getSkip, auto, onFinished, onLine, stopKey }: { /** Máy chạy: tự điền + tự bấm Đồng bộ. */ auto?: AutoJob | null; /** Máy chạy: đổi số này = bấm Dừng. */ stopKey?: number; /** Lượt chạy xong (được / lỗi). */ onFinished?: (result: { ok: boolean; message: string }) => void; /** Mỗi dòng tiến độ của tiện ích. */ onLine?: (text: string) => void; onSynced: (lists: SyncedList[], range: string) => Promise<void>; onStart?: () => void; onPartial?: (list: SyncedList) => void; /** Kiểm tra trước khi chạy (vd. MST có khớp công ty): trả về lời báo lỗi, hoặc null nếu cho chạy. */ beforeStart?: (username: string) => Promise<string | null>; /** Kiểm tra MST đang gõ có khớp công ty đang chọn không (hiện dưới ô nhập); null = không báo gì. */ inspect?: (username: string) => Promise<{ state: 'ok' | 'bad' | 'unknown'; text: string } | null>; /** Đổi giá trị này (vd. đổi công ty) thì kiểm tra lại. */ inspectKey?: string; /** Hóa đơn đã có XML trong bảng (khóa MST|ký hiệu|số) của loại này — chạy lại từ chỗ lỗi sẽ bỏ qua. */ getSkip?: (kind: Kind, range?: { from: string; to: string }) => Promise<string[]> }) {
+/** Kết quả một lượt đồng bộ: range / fetchMode có khi lượt đã thật sự chạy (để ghi vào bản của phiên). */
+export interface SyncOutcome { ok: boolean; message: string; range?: string; fetchMode?: 'xml' | 'detail' }
+
+export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspect, inspectKey, getSkip, auto, onFinished, onLine, onLogLine, stopKey }: { /** Máy chạy: tự điền + tự bấm Đồng bộ. */ auto?: AutoJob | null; /** Máy chạy: đổi số này = bấm Dừng. */ stopKey?: number; /** Lượt chạy xong (được / lỗi). */ onFinished?: (result: SyncOutcome) => void; /** Mỗi dòng tiến độ của tiện ích. */ onLine?: (text: string) => void; /** Mỗi dòng nhật ký thanh này hiện (tiến độ, lỗi, kết quả — có số cửa sổ) — để lưu nhật ký lượt. */ onLogLine?: (text: string) => void; onSynced: (lists: SyncedList[], range: string) => Promise<void>; onStart?: () => void; onPartial?: (list: SyncedList) => void; /** Kiểm tra trước khi chạy (vd. MST có khớp công ty): trả về lời báo lỗi, hoặc null nếu cho chạy. */ beforeStart?: (username: string) => Promise<string | null>; /** Kiểm tra MST đang gõ có khớp công ty đang chọn không (hiện dưới ô nhập); null = không báo gì. */ inspect?: (username: string) => Promise<{ state: 'ok' | 'bad' | 'unknown'; text: string } | null>; /** Đổi giá trị này (vd. đổi công ty) thì kiểm tra lại. */ inspectKey?: string; /** Hóa đơn đã có XML trong bảng (khóa MST|ký hiệu|số) của loại này — chạy lại từ chỗ lỗi sẽ bỏ qua. */ getSkip?: (kind: Kind, range?: { from: string; to: string }, /** Cách lấy của đợt: 'detail' thì hóa đơn đã xem chi tiết cũng tính là đã có. */ mode?: 'xml' | 'detail') => Promise<string[]> }) {
   const now = new Date();
   const [mode, setMode] = useState<Mode>('purchase');
   const [check, setCheck] = useState<string>('5'); // 'all' = chạy lần lượt cả 3 loại
@@ -276,7 +279,18 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
   onFinishedRef.current = onFinished;
   const onLineRef = useRef(onLine);
   onLineRef.current = onLine;
-  const outcome = useRef<{ ok: boolean; message: string } | null>(null);
+  const onLogLineRef = useRef(onLogLine);
+  onLogLineRef.current = onLogLine;
+  // Phát từng dòng nhật ký mới ra ngoài (máy chạy gửi lên máy chủ / trang Đồng bộ lưu kèm bản của phiên).
+  // Nhật ký chỉ được nối thêm (giữ nguyên dòng đầu); dòng đầu đổi = bị đặt lại (lượt mới, báo lỗi 1 dòng) → phát lại từ đầu.
+  const emittedLog = useRef<{ first: unknown; count: number }>({ first: undefined, count: 0 });
+  useEffect(() => {
+    const seen = emittedLog.current;
+    const from = log[0] === seen.first && log.length >= seen.count ? seen.count : 0;
+    for (const line of log.slice(from)) onLogLineRef.current?.(line.text);
+    emittedLog.current = { first: log[0], count: log.length };
+  }, [log]);
+  const outcome = useRef<SyncOutcome | null>(null);
   const [startedAt, setStartedAt] = useState(0);
   const [, tick] = useState(0);
   // Trang tải lại giữa chừng mà tiện ích vẫn chạy và báo tiến độ → vẫn đếm giờ + ước tính (tính từ lúc nhận lại tin).
@@ -595,7 +609,7 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
           if (stopped.current) throw new Error('Đã dừng.');
           const again = attempt > 0;
           // Hỏi máy chủ danh sách hóa đơn đã có: có hạn chờ (máy chủ treo thì không đứng mãi ở đây).
-          const have = getSkip ? await raceStop(withTimeout(getSkip(run.kind, resume || again ? undefined : { from: lane.from, to: lane.to }), SYNC_LIMITS.SKIP_TIMEOUT_MS, `Hỏi danh sách hóa đơn đã có quá ${SYNC_LIMITS.SKIP_TIMEOUT_MS / 1000} giây không xong (máy chủ chậm / mất mạng).`), () => stopped.current) : undefined;
+          const have = getSkip ? await raceStop(withTimeout(getSkip(run.kind, resume || again ? undefined : { from: lane.from, to: lane.to }, detailMode ? 'detail' : 'xml'), SYNC_LIMITS.SKIP_TIMEOUT_MS, `Hỏi danh sách hóa đơn đã có quá ${SYNC_LIMITS.SKIP_TIMEOUT_MS / 1000} giây không xong (máy chủ chậm / mất mạng).`), () => stopped.current) : undefined;
           // Chỉ lần chạy ĐẦU TIÊN của đợt này (tháng lỗi được chạy lại ở vòng sau cũng không tính lại).
           if (!again && !baselineTaken.has(`${laneNo}|${runIndex}`)) {
             baselineTaken.add(`${laneNo}|${runIndex}`);
@@ -772,7 +786,7 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
         const lp = lanePlans[d.lane];
         setLog((list) => [...list, { text: `— ${detailMode ? 'Xem lại chi tiết' : 'Tải lại'} hóa đơn còn lỗi: ${monthly ? `${monthName(lp.from)} · ` : ''}${run.kind === 'purchase' ? 'Hóa đơn mua vào' : 'Hóa đơn bán ra'} —` }]);
         try {
-          const have = getSkip ? await raceStop(withTimeout(getSkip(run.kind, undefined), SYNC_LIMITS.SKIP_TIMEOUT_MS, `Hỏi danh sách hóa đơn đã có quá ${SYNC_LIMITS.SKIP_TIMEOUT_MS / 1000} giây không xong (máy chủ chậm / mất mạng).`), () => stopped.current) : undefined;
+          const have = getSkip ? await raceStop(withTimeout(getSkip(run.kind, undefined, detailMode ? 'detail' : 'xml'), SYNC_LIMITS.SKIP_TIMEOUT_MS, `Hỏi danh sách hóa đơn đã có quá ${SYNC_LIMITS.SKIP_TIMEOUT_MS / 1000} giây không xong (máy chủ chậm / mất mạng).`), () => stopped.current) : undefined;
           const skip = skipOf(run.kind, have);
           const got = await runOne(d.lane, run, pass, lp, skip);
           breaker.ok();
@@ -819,11 +833,11 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
       setLastSync(new Date());
       await onSynced(lists.filter((list) => !posted.has(list)), `${dmy(rangeFrom)} – ${dmy(rangeTo)}`);
       setSummary(`Xong: ${total} hóa đơn${skippedText}${failed.length ? `, ${failed.length} hóa đơn ${notGot}` : ''}${warnings.length ? ' — còn thiếu, xem thông báo' : ''}.`);
-      outcome.current = { ok: true, message: `Xong: ${total} hóa đơn${gotText}${skippedText}${failed.length ? `, ${failed.length} hóa đơn ${notGot}` : ''}${warnings.length ? ` — ${warnings[0]}` : ''}.` };
+      outcome.current = { range: `${dmy(rangeFrom)} – ${dmy(rangeTo)}`, fetchMode: detailMode ? 'detail' : 'xml', ok: true, message: `Xong: ${total} hóa đơn${gotText}${skippedText}${failed.length ? `, ${failed.length} hóa đơn ${notGot}` : ''}${warnings.length ? ` — ${warnings[0]}` : ''}.` };
     } catch (error) {
       // Nhớ chỗ dừng của từng cửa sổ để bấm "Chạy lại từ chỗ lỗi" (mật khẩu thì phải nhập lại).
       lastRun.current = { username: user, from: rangeFrom, to: rangeTo, runs, lanes: lanePlans };
-      outcome.current = { ok: false, message: error instanceof Error ? error.message : String(error) };
+      outcome.current = { range: `${dmy(rangeFrom)} – ${dmy(rangeTo)}`, fetchMode: fetchModeRef.current === 'detail' ? 'detail' : 'xml', ok: false, message: error instanceof Error ? error.message : String(error) };
       setCanResume(true);
       setLog((list) => [...list, { text: error instanceof Error ? error.message : String(error), tone: 'err' },
         ...(partialCount.current || partialKeys.current.size ? [{ text: `Các hóa đơn đã lấy xong trước đó (${partialCount.current ? `${partialCount.current} file` : `${partialKeys.current.size} hóa đơn`}) vẫn nằm trong bảng bên dưới.`, tone: 'ok' as const }] : [])]);

@@ -4,6 +4,7 @@ import { downloadFile, errorMessage } from '../../lib/core/api';
 import { formatMoney } from '../../lib/core/text';
 import type { InvoiceChange } from '../../lib/invoice/invoiceSessions';
 import { DateInput } from '../common/DateInput';
+import { SheetTable } from '../common/SheetTable';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 /** Thời điểm phát hiện (ISO) → giờ Việt Nam (UTC+7), không theo múi giờ máy. */
@@ -105,7 +106,7 @@ export function InvoiceChangesPanel({ changes, companyLabel }: { changes: Invoic
       </div>
       {error && <div className="error-banner mx-5 mb-3" role="alert">{error}</div>}
       <div className="table-scroll max-h-96">
-        <table className="transaction-table">
+        <SheetTable sheet="invoice-changes" className="transaction-table">
           <thead>
             <tr>
               <th>Ký hiệu</th><th>Số HĐ</th><th>Ngày lập</th><th>MST</th><th>Tên người bán/mua</th><th>Nội dung thay đổi</th>
@@ -132,7 +133,7 @@ export function InvoiceChangesPanel({ changes, companyLabel }: { changes: Invoic
             ))}
             {!shown.length && <tr><td colSpan={13} className="muted py-4 text-center">Không có thay đổi nào trong khoảng ngày này.</td></tr>}
           </tbody>
-        </table>
+        </SheetTable>
       </div>
     </section>
   );

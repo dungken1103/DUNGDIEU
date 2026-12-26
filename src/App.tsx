@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Building2, Cloud, CloudOff, LoaderCircle, Pause, Play, RotateCcw, Save, X, LayoutGrid } from 'lucide-react';
 import { BrandLogo } from './components/BrandLogo';
+import { askImportMode } from './lib/ui/confirm';
 import { AccountPanel } from './components/account/AccountPanel';
 import { useAuth } from './lib/core/auth';
 import { AliasCard } from './components/statement/AliasCard';
@@ -531,26 +532,33 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
     }
   };
 
-  const importCatalog = (kind: ObjectKind, file: File) =>
-    withCompany(async (current) => {
+  /** Nhập file vào danh sách đang có: hỏi nhập thêm / thay toàn bộ (danh sách trống thì không hỏi); hủy thì thôi. */
+  const importCatalog = async (kind: ObjectKind, file: File) => {
+    const key = kind === 'CUSTOMER' ? 'customers' : kind === 'SUPPLIER' ? 'suppliers' : 'employees';
+    const mode = await askImportMode(company?.[key]?.length || 0, kind === 'CUSTOMER' ? 'khách hàng' : kind === 'SUPPLIER' ? 'nhà cung cấp' : 'nhân viên');
+    if (!mode) return;
+    return withCompany(async (current) => {
       const data = new FormData();
       data.append('file', file);
-      const { data: updated } = await api.post<Company>(
-        `/companies/${current.id}/catalog/${kind === 'CUSTOMER' ? 'customers' : kind === 'SUPPLIER' ? 'suppliers' : 'employees'}`,
-        data,
-      );
-      setNotice(`Đã nhập ${kind === 'CUSTOMER' ? updated.customers.length + ' khách hàng' : kind === 'SUPPLIER' ? updated.suppliers.length + ' nhà cung cấp' : (updated.employees?.length || 0) + ' nhân viên'}.`);
+      data.append('mode', mode);
+      const { data: updated } = await api.post<Company>(`/companies/${current.id}/catalog/${key}`, data);
+      setNotice(`${mode === 'append' ? 'Đã nhập thêm, nay có' : 'Đã nhập'} ${kind === 'CUSTOMER' ? updated.customers.length + ' khách hàng' : kind === 'SUPPLIER' ? updated.suppliers.length + ' nhà cung cấp' : (updated.employees?.length || 0) + ' nhân viên'}.`);
       return updated;
     }, 'Không nhập được danh mục.');
+  };
 
-  const importItems = (file: File) =>
-    withCompany(async (current) => {
+  const importItems = async (file: File) => {
+    const mode = await askImportMode(company?.items?.length || 0, 'mặt hàng');
+    if (!mode) return;
+    return withCompany(async (current) => {
       const data = new FormData();
       data.append('file', file);
+      data.append('mode', mode);
       const { data: updated } = await api.post<Company>(`/companies/${current.id}/catalog-items`, data);
-      setNotice(`Đã nhập ${updated.items?.length || 0} mặt hàng.`);
+      setNotice(`${mode === 'append' ? 'Đã nhập thêm, nay có' : 'Đã nhập'} ${updated.items?.length || 0} mặt hàng.`);
       return updated;
     }, 'Không nhập được danh sách hàng hóa, dịch vụ.');
+  };
 
   const saveList = (kind: ListKind, rows: Record<string, string>[]) =>
     withCompany(async (current) => {
@@ -559,23 +567,32 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
       return updated;
     }, 'Không lưu được danh sách.');
 
-  const importBankAccounts = (file: File) =>
-    withCompany(async (current) => {
+  const importBankAccounts = async (file: File) => {
+    const mode = await askImportMode(company?.bankAccounts?.length || 0, 'tài khoản ngân hàng');
+    if (!mode) return;
+    return withCompany(async (current) => {
       const data = new FormData();
       data.append('file', file);
+      data.append('mode', mode);
       const { data: updated } = await api.post<Company>(`/companies/${current.id}/bank-accounts`, data);
-      setNotice(`Đã nhập ${updated.bankAccounts?.length || 0} tài khoản ngân hàng.`);
+      setNotice(`${mode === 'append' ? 'Đã nhập thêm, nay có' : 'Đã nhập'} ${updated.bankAccounts?.length || 0} tài khoản ngân hàng.`);
       return updated;
     }, 'Không nhập được danh sách tài khoản ngân hàng.');
+  };
 
-  const importLedger = (kind: LedgerKind, file: File) =>
-    withCompany(async (current) => {
+  const importLedger = async (kind: LedgerKind, file: File) => {
+    const mode = await askImportMode(company?.[kind]?.length || 0, kind === 'sales' ? 'dòng sổ bán hàng' : 'dòng sổ mua hàng');
+    if (!mode) return;
+    return withCompany(async (current) => {
       const data = new FormData();
       data.append('file', file);
+      data.append('mode', mode);
       const { data: updated } = await api.post<Company>(`/companies/${current.id}/ledger/${kind}`, data);
-      setNotice(kind === 'sales' ? `Đã nhập ${updated.sales.length} chứng từ bán hàng.` : `Đã nhập ${updated.purchases.length} chứng từ mua hàng.`);
+      const verb = mode === 'append' ? 'Đã nhập thêm, nay có' : 'Đã nhập';
+      setNotice(kind === 'sales' ? `${verb} ${updated.sales.length} chứng từ bán hàng.` : `${verb} ${updated.purchases.length} chứng từ mua hàng.`);
       return updated;
     }, 'Không nhập được file.');
+  };
 
   /** Nhớ mã đã chọn cho tên khớp nhiều mã → các dòng cùng tên (và lần sau) tự dùng mã này. */
   const preferCode = (objectName: string, code: string) =>

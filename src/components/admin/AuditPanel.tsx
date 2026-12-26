@@ -65,6 +65,8 @@ function readableSummary(row: AuditRow) {
   return match ? `${match[1]}${raw.replace(/^\S+ \S+/, '')}` : row.summary;
 }
 
+const PAGE_SIZE = 100;
+
 /** Nhật ký thao tác (admin): ai làm gì, lúc nào, thành công hay thất bại. */
 export function AuditPanel({ onClose }: { onClose: () => void }) {
   const [rows, setRows] = useState<AuditRow[]>([]);
@@ -82,19 +84,27 @@ export function AuditPanel({ onClose }: { onClose: () => void }) {
   const [failedOnly, setFailedOnly] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  // Đổi bộ lọc → về trang 1.
+  useEffect(() => { setPage(1); }, [userId, action, search, failedOnly]);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const { data } = await api.get<AuditRow[]>('/audit', { params: { limit: 500, userId: userId || undefined, action: action || undefined, search: search.trim() || undefined } });
-      setRows(data);
+      const { data } = await api.get<{ rows: AuditRow[]; total: number }>('/audit', {
+        params: { limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE, userId: userId || undefined, action: action || undefined, search: search.trim() || undefined, failed: failedOnly ? 1 : undefined },
+      });
+      setRows(data.rows);
+      setTotal(data.total);
       setError('');
     } catch (requestError) {
       setError(await errorMessage(requestError, 'Không tải được nhật ký.'));
     } finally {
       setLoading(false);
     }
-  }, [userId, action, search]);
+  }, [userId, action, search, failedOnly, page]);
 
   useEffect(() => {
     const timer = setTimeout(() => void load(), 300);
@@ -106,7 +116,20 @@ export function AuditPanel({ onClose }: { onClose: () => void }) {
     api.get<{ id: string; name: string }[]>('/companies').then(({ data }) => setCompanies(new Map(data.map((item) => [item.id, item.name])))).catch(() => undefined);
   }, []);
 
-  const visible = failedOnly ? rows.filter((row) => !row.success) : rows;
+  const visible = rows;
+  const pager = (
+    <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-slate-600">
+      <span>{total.toLocaleString('vi-VN')} dòng · trang {page.toLocaleString('vi-VN')} / {pages.toLocaleString('vi-VN')} ({PAGE_SIZE} dòng mỗi trang, mới nhất trước)</span>
+      <span className="ml-auto flex items-center gap-1">
+        <button className="button button-ghost text-xs" type="button" disabled={loading || page <= 1} onClick={() => setPage(1)}>« Đầu</button>
+        <button className="button button-ghost text-xs" type="button" disabled={loading || page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>‹ Trước</button>
+        <input className="text-input w-16 py-1 text-center text-xs" type="number" min={1} max={pages} value={page} aria-label="Trang"
+          onChange={(event) => { const value = Math.floor(Number(event.target.value)); if (value >= 1 && value <= pages) setPage(value); }} />
+        <button className="button button-ghost text-xs" type="button" disabled={loading || page >= pages} onClick={() => setPage((value) => Math.min(pages, value + 1))}>Sau ›</button>
+        <button className="button button-ghost text-xs" type="button" disabled={loading || page >= pages} onClick={() => setPage(pages)}>Cuối »</button>
+      </span>
+    </div>
+  );
 
   return (
     <div className="admin-embed" role="dialog" aria-modal="true">
@@ -135,6 +158,7 @@ export function AuditPanel({ onClose }: { onClose: () => void }) {
 
         {error && <div className="error-banner mt-3" role="alert">{error}</div>}
 
+        {pager}
         <ExcelFilterStatus state={excel} shown={excel.apply(visible).length} total={visible.length} />
         <div className="table-scroll mt-4">
           <SheetTable sheet="audit" className="transaction-table">
@@ -161,6 +185,8 @@ export function AuditPanel({ onClose }: { onClose: () => void }) {
             </tbody>
           </SheetTable>
         </div>
+        {total > PAGE_SIZE && pager}
+        <p className="muted mt-1 text-xs">Lọc ở dòng dưới tiêu đề cột chỉ lọc trong trang đang xem; muốn tìm trong toàn bộ nhật ký thì dùng ô tìm / chọn người dùng / loại thao tác ở trên.</p>
       </section>
     </div>
   );

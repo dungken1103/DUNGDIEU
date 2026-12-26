@@ -61,7 +61,11 @@ export function InvoiceSessionBar({
         </label>
         {session && (
           <button className="button button-ghost text-rose-700" disabled={busy} type="button"
-            onClick={async () => (await confirmDialog({ title: 'Xóa phiên hóa đơn', message: `Xóa cả phiên hóa đơn năm ${session.year} (${session.invoiceCount} hóa đơn)?`, confirmText: 'Xóa phiên', danger: true })) && onDelete()}>
+            onClick={async () => (await confirmDialog({
+              title: 'Xóa phiên hóa đơn',
+              message: `Xóa cả phiên hóa đơn năm ${session.year} (${session.invoiceCount} hóa đơn) và mọi bản đã lưu của phiên${session.starred ? ` — kể cả ${session.starred} bản đã gắn sao` : ''}?`,
+              confirmText: 'Xóa phiên', danger: true,
+            })) && onDelete()}>
             <Trash2 size={14} /> Xóa phiên
           </button>
         )}
@@ -89,7 +93,9 @@ export function InvoiceSessionBar({
             {session ? (
               <span>
                 Phiên có <b>{session.invoiceCount}</b> hóa đơn{session.otherYears ? ` (khác năm ${year}: ${session.otherYears})` : ''} — đồng bộ / kéo thêm tháng nào sẽ cộng vào bảng chung.
-                {' '}Tự xóa sau <b>{keepDays}</b> ngày không sửa (hết hạn {formatDay(session.expiresAt)}).
+                {' '}{session.starred
+                  ? <>Có <b>{session.starred}</b> bản gắn sao ⭐ — phiên <b>không tự xóa</b>.</>
+                  : <>Tự xóa sau <b>{keepDays}</b> ngày không sửa (hết hạn {formatDay(session.expiresAt)}) — gắn sao một bản để giữ.</>}
               </span>
             ) : (
               <span>Chưa có hóa đơn nào trong phiên năm {year}. Đồng bộ / kéo file tháng đầu tiên để bắt đầu. Phiên tự xóa sau <b>{keepDays}</b> ngày không sửa.</span>
@@ -103,7 +109,7 @@ export function InvoiceSessionBar({
         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 text-xs text-slate-600">
           Admin: tự xóa phiên hóa đơn sau
           <input className="text-input w-20" type="number" min={1} max={365} value={days} onChange={(event) => setDays(event.target.value)} />
-          ngày không sửa (dọn lúc 11–12 giờ trưa)
+          ngày không sửa — cả bản không gắn sao cũ hơn số ngày này (dọn lúc 11–12 giờ trưa; phiên có bản gắn sao không tự xóa)
           <button className="button button-secondary" type="button" disabled={busy || Number(days) === keepDays || !(Number(days) >= 1 && Number(days) <= 365)}
             onClick={() => onKeepDays(Math.floor(Number(days)))}>
             Lưu
