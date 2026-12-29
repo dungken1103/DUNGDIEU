@@ -31,16 +31,27 @@ export async function errorMessage(error: unknown, fallback: string): Promise<st
   }
   const message = (data as { message?: string | string[] } | undefined)?.message;
   if (Array.isArray(message)) return message.join(', ');
-  return message || error.message || fallback;
+  if (message) return message;
+  // Không có câu báo của máy chủ: nói bằng tiếng Việt thay cho "Network Error" / "Request failed with status code 502".
+  if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') return `${fallback} Máy chủ trả lời quá lâu, thử lại sau.`;
+  if (!error.response) return `${fallback} Không kết nối được máy chủ — kiểm tra mạng hoặc máy chủ có đang bật không.`;
+  return `${fallback} (mã lỗi ${error.response.status})`;
 }
 
 /** Tải file từ API (xlsx hoặc zip) về thư mục Downloads của trình duyệt. */
 export async function downloadFile(url: string, body: unknown, fileName: string) {
-  const response = await api.post(url, body, { responseType: 'blob' });
-  const objectUrl = URL.createObjectURL(response.data);
+  const objectUrl = await prepareFile(url, body);
+  saveObjectUrl(objectUrl, fileName);
+  // Thu hồi ngay thì trình duyệt có thể chưa kịp lưu file lớn.
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+}
+/** Lấy file từ máy chủ, trả địa chỉ tạm trong trang; nơi gọi tự thu hồi khi không dùng nữa. */
+export async function prepareFile(url: string, body: unknown): Promise<string> {
+  return URL.createObjectURL((await api.post(url, body, { responseType: 'blob' })).data);
+}
+export function saveObjectUrl(objectUrl: string, fileName: string) {
   const link = document.createElement('a');
   link.href = objectUrl;
   link.download = fileName;
   link.click();
-  URL.revokeObjectURL(objectUrl);
 }

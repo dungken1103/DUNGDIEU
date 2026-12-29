@@ -1,14 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Play, ScrollText, Server, Square, X } from 'lucide-react';
+import { Play, ScrollText, Square } from 'lucide-react';
+import { confirmDialog } from '../../lib/ui/confirm';
 import { api, errorMessage } from '../../lib/core/api';
-import { PortalSyncBar, isSyncBusy, type AutoJob, type Mode, type SyncedList } from '../invoice/PortalSyncBar';
-import { SkipFetchedToggle } from '../invoice/SkipFetchedToggle';
-import { getSkipFetched, setSkipFetched } from '../../lib/invoice/invoiceSessions';
-import { useAuth } from '../../lib/core/auth';
+import { PortalSyncBar, isSyncBusy, type AutoJob, type FetchMode, type Mode, type SyncOutcome, type SyncedList } from '../invoice/PortalSyncBar';
 import { RunnerJobLog } from '../invoice/RunLog';
 
 type Kind = 'purchase' | 'sold';
-interface ClaimedJob { id: string; username: string; companyName: string; password: string; kinds: Kind[]; from: string; to: string; check: string }
+interface ClaimedJob { id: string; username: string; companyName: string; password: string; kinds: Kind[]; from: string; to: string; check: string; /** Người đẩy chọn cho từng lượt. */ fetchMode?: FetchMode }
 type Skip = Record<Kind, string[]>;
 /** 1 lượt trong hàng chờ máy chủ (GET /tax-portal/queue — không kèm mật khẩu). phase = dòng tiến độ máy chạy báo gần nhất. */
 interface ServerJob { id: string; companyName: string; username: string; submittedBy?: string; status: 'RUNNING' | 'QUEUED'; queueAhead?: number; phase?: string; done?: number; total?: number; startedAt?: string; logLines?: number }
@@ -19,7 +17,6 @@ const RECENT_STATUS: Record<string, { text: string; badge: string }> = {
 };
 /** Lượt đang mở nhật ký — nhớ qua F5 (mở lại trang là thấy luôn nhật ký đang chạy tiếp). */
 const LOG_VIEW_KEY = 'soSach.runnerLogJob';
-type FetchMode = 'xml' | 'detail';
 
 const ON_KEY = 'soSach.runnerOn';
 /**
@@ -86,7 +83,7 @@ function selfReload() {
  * ngay khi giao) → chạy y như bấm Đồng bộ (tiện ích mở cổng, đăng nhập, tải XML) → gửi từng phần về máy chủ, máy chủ lưu
  * thẳng vào phiên của công ty → báo xong → nhận lượt kế. Cổng chặn gọi thẳng từ chương trình (F5) nên phải qua Chrome thật.
  */
-export function RunnerPanel({ onClose }: { onClose: () => void }) {
+export function RunnerPanel() {
   // Mở bằng đường dẫn #/may-chay-hoa-don (trình canh trên máy chủ tự mở) → tự bật luôn.
   const [on, setOn] = useState(() => {
     const viaLink = window.location.hash === '#/may-chay-hoa-don';
@@ -111,8 +108,7 @@ export function RunnerPanel({ onClose }: { onClose: () => void }) {
   const [stopError, setStopError] = useState('');
   /** Dừng một lượt trong hàng (kẹt / nghẽn): máy chủ nhả chỗ ngay cho lượt sau; máy chạy đang chạy lượt đó tự dừng ở nhịp báo kế tiếp. */
   const stopServerJob = async (row: ServerJob) => {
-    if (!window.confirm(`Dừng lượt lấy hóa đơn của ${row.companyName || row.username}?
-Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại lượt.`)) return;
+    if (!(await confirmDialog({ title: 'Dừng lượt', message: `Dừng lượt lấy hóa đơn của ${row.companyName || row.username}?\nPhần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại lượt.`, confirmText: 'Dừng lượt', danger: true }))) return;
     setStopping(row.id);
     setStopError('');
     try {
@@ -133,59 +129,6 @@ Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại l
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 5_000);
     return () => { live = false; window.clearInterval(timer); };
   }, []);
-  // Cách lấy dữ liệu (lưu trên máy chủ, admin chuyển ở đây): 'xml' = tải file XML như cũ; 'detail' = chỉ xem chi tiết hóa đơn.
-  // Áp dụng từ LƯỢT KẾ TIẾP — lượt đang chạy vẫn chạy nốt theo cách cũ.
-  const [fetchMode, setFetchModeState] = useState<FetchMode>('xml');
-  const [fetchModeError, setFetchModeError] = useState('');
-  const fetchModeRef = useRef<FetchMode>('xml');
-  fetchModeRef.current = fetchMode;
-  /** Đã đọc được cách lấy dữ liệu từ máy chủ chưa (chưa thì lượt đầu sau khi mở trang phải đọc trước khi nhận việc). */
-  const fetchModeKnown = useRef(false);
-  const loadFetchMode = () => api.get<{ mode: FetchMode }>('/tax-portal/fetch-mode', { timeout: BEAT_TIMEOUT_MS }).then(({ data }) => {
-    const mode: FetchMode = data.mode === 'detail' ? 'detail' : 'xml';
-    fetchModeRef.current = mode; // dùng ngay (chưa chờ vẽ lại) — lần hỏi việc ngay sau đó đọc ref này
-    fetchModeKnown.current = true;
-    setFetchModeState(mode);
-  }).catch(() => undefined);
-  useEffect(() => {
-    void loadFetchMode();
-    const timer = window.setInterval(() => void loadFetchMode(), 30_000); // admin máy khác đổi → máy chạy biết trước lượt kế
-    return () => window.clearInterval(timer);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  // Bỏ qua hóa đơn phiên đã lấy (cài đặt chung trên máy chủ, chỉ admin đổi). Máy chủ tự áp khi giao lượt; ở đây chỉ hiện + đổi.
-  const { isAdmin } = useAuth();
-  const [skipFetched, setSkipFetchedState] = useState(true);
-  useEffect(() => {
-    const load = () => getSkipFetched().then(setSkipFetchedState).catch(() => undefined);
-    void load();
-    const timer = window.setInterval(() => void load(), 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
-  const changeSkipFetched = async (skip: boolean) => {
-    const previous = skipFetched;
-    setSkipFetchedState(skip);
-    setFetchModeError('');
-    try {
-      setSkipFetchedState(await setSkipFetched(skip));
-    } catch (error) {
-      setSkipFetchedState(previous);
-      setFetchModeError(await errorMessage(error, 'Không đổi được cài đặt bỏ qua hóa đơn đã lấy.'));
-    }
-  };
-  const changeFetchMode = async (mode: FetchMode) => {
-    const previous = fetchMode;
-    setFetchModeState(mode);
-    setFetchModeError('');
-    try {
-      const { data } = await api.put<{ mode: FetchMode }>('/tax-portal/fetch-mode', { mode });
-      fetchModeRef.current = data.mode === 'detail' ? 'detail' : 'xml';
-      fetchModeKnown.current = true;
-      setFetchModeState(fetchModeRef.current);
-    } catch (error) {
-      setFetchModeState(previous);
-      setFetchModeError(await errorMessage(error, 'Không đổi được cách lấy dữ liệu.'));
-    }
-  };
   const jobRef = useRef<ClaimedJob | null>(null);
   jobRef.current = job;
   const skip = useRef<Skip>({ purchase: [], sold: [] });
@@ -235,11 +178,7 @@ Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại l
       if (!takeLease()) { setStatus('Máy chạy đang chạy ở một tab khác của trình duyệt này — tab này chỉ xem (danh sách lượt bên dưới).'); return; }
       claiming.current = true;
       try {
-        // Vừa mở trang: lần hỏi việc đầu chạy ngay, có thể trước khi đọc xong cách lấy dữ liệu → lượt đầu chạy nhầm "Tải XML"
-        // dù admin đã chọn "Chỉ xem chi tiết". Chưa đọc được thì đọc trước (lỗi thì dùng cách đang hiện).
-        if (!fetchModeKnown.current) await loadFetchMode();
-        // Gửi kèm cách lấy của lượt này: "chỉ xem chi tiết" thì máy chủ tính cả hóa đơn đã xem chi tiết là đã lấy (bỏ qua).
-        const { data } = await api.post<{ job: ClaimedJob | null; skip?: Skip }>('/tax-portal/runner/claim', { fetchMode: fetchModeRef.current }, { timeout: CLAIM_TIMEOUT_MS });
+        const { data } = await api.post<{ job: ClaimedJob | null; skip?: Skip }>('/tax-portal/runner/claim', {}, { timeout: CLAIM_TIMEOUT_MS });
         bad = 0;
         if (!live) {
           // Trang vừa chuyển trạng thái trong lúc chờ mà máy chủ đã giao lượt → báo trả ngay, không để lượt đứng "đang chạy".
@@ -260,7 +199,7 @@ Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại l
 
         setStatus(`Đang chạy: ${next.companyName || next.username} (${next.from} → ${next.to})`);
         const kinds = next.kinds.length > 1 ? 'both' : next.kinds[0] || 'purchase';
-        setAuto({ key: next.id, username: next.username, password: next.password, from: next.from, to: next.to, mode: kinds as Mode, check: kinds === 'sold' ? '5' : (next.check === 'all' ? 'all' : next.check || '5'), fetchMode: fetchModeRef.current });
+        setAuto({ key: next.id, username: next.username, password: next.password, from: next.from, to: next.to, mode: kinds as Mode, check: kinds === 'sold' ? '5' : (next.check === 'all' ? 'all' : next.check || '5'), fetchMode: next.fetchMode || 'xml' });
       } catch (error) {
         if (live) setStatus(await errorMessage(error, 'Không hỏi được máy chủ — thử lại sau.'));
         if (++bad >= BAD_POLLS_BEFORE_RELOAD) selfReload(); // hỏi lỗi mãi (phiên đăng nhập web hết hạn, mạng kẹt…) → tải lại cho sạch
@@ -357,7 +296,7 @@ Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại l
   };
 
   /** Kết thúc lượt đang chạy (1 lần duy nhất). forced = buộc kết thúc vì thanh đồng bộ không dừng được → tải lại trang. */
-  const finished = async (result: { ok: boolean; message: string }, forced = false) => {
+  const finished = async (result: SyncOutcome, forced = false) => {
     const current = jobRef.current;
     if (!current || finishing.current) return;
     finishing.current = true;
@@ -365,12 +304,12 @@ Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại l
     await Promise.race([queue.current, new Promise((r) => setTimeout(r, forced ? 30_000 : IMPORT_TIMEOUT_MS + 60_000))]);
     await new Promise((r) => setTimeout(r, 300)); // để các dòng nhật ký cuối của thanh đồng bộ (vẽ sau) kịp vào hàng gửi
     // Máy chủ đã cắt lượt (kẹt / quá giờ / mất liên lạc) → ghi đúng lý do thay cho "Đã dừng.".
-    if (!result.ok && cutReason.current && !forced) result = { ok: false, message: `${cutReason.current}\n${result.message}` };
+    if (!result.ok && cutReason.current && !forced) result = { ...result, ok: false, message: `${cutReason.current}\n${result.message}` };
     // Có đợt hóa đơn gửi về máy chủ bị lỗi → phần đó chưa vào phiên: không báo "Xong", báo lỗi để người đẩy chạy lại.
     const lost = importErrors.current.splice(0);
-    if (lost.length) result = { ok: false, message: `${result.ok ? '' : `${result.message}\n`}${lost.length} lần gửi hóa đơn về máy chủ bị lỗi (phần đó CHƯA lưu vào phiên — đẩy lại lượt này): ${lost[0]}` };
+    if (lost.length) result = { ...result, ok: false, message: `${result.ok ? '' : `${result.message}\n`}${lost.length} lần gửi hóa đơn về máy chủ bị lỗi (phần đó CHƯA lưu vào phiên — đẩy lại lượt này): ${lost[0]}` };
     const lines = pendingLines.current.splice(0).slice(-LOG_PENDING_MAX); // các dòng nhật ký chưa kịp gửi
-    try { await api.post(`/tax-portal/runner/${current.id}/finish`, { ok: result.ok, error: result.ok ? undefined : result.message, summary: result.ok ? result.message : undefined, lines }, { timeout: FINISH_TIMEOUT_MS }); } catch { /* máy chủ tự coi là mất liên lạc sau 10 phút */ }
+    try { await api.post(`/tax-portal/runner/${current.id}/finish`, { ok: result.ok, error: result.ok ? undefined : result.message, summary: result.ok ? result.message : undefined, lines, missing: result.missing }, { timeout: FINISH_TIMEOUT_MS }); } catch { /* máy chủ tự coi là mất liên lạc sau 10 phút */ }
     setHistory((list) => [{ at: new Date().toLocaleTimeString('vi-VN'), text: `${current.companyName || current.username}: ${result.message.split('\n')[0]}`, ok: result.ok }, ...list].slice(0, 30));
     setAuto(null); // bỏ mật khẩu khỏi trang
     setJob(null);
@@ -386,48 +325,22 @@ Phần hóa đơn đã lưu vẫn giữ; muốn lấy tiếp thì đẩy lại l
   return (
     <div className="admin-embed">
       <section className="card panel-modal">
-        <div className="section-heading">
-          <div>
-            <p className="eyebrow">QUẢN TRỊ</p>
-            <h2><Server className="mr-2 inline text-slate-400" size={18} />Máy chạy hóa đơn {on ? <span className="badge badge-info">Đang bật</span> : <span className="badge badge-neutral">Đang tắt</span>}</h2>
-            <p className="muted mt-1">
+        <p className="muted text-sm">
               Mở trang này trong <b>Chrome trên máy chủ</b> (đã cài tiện ích đồng bộ) rồi bật. Trang tự nhận các lượt nhân viên bấm "Đẩy lên máy chủ chạy",
               chạy lần lượt từng lượt như bấm Đồng bộ, và máy chủ lưu kết quả vào phiên của công ty.
               Để Chrome và trang này luôn mở (đừng thu nhỏ cửa sổ có trang này), máy chủ không ngủ.
-            </p>
-          </div>
-          <button className="icon-button" onClick={onClose} aria-label="Đóng" type="button"><X size={18} /></button>
-        </div>
+        </p>
 
         <div className="mt-4 flex flex-wrap items-center gap-3">
           {on
             ? <button className="button button-secondary" onClick={() => toggle(false)} type="button" title="Lượt đang chạy vẫn chạy nốt; không nhận lượt mới."><Square size={15} /> Tắt máy chạy</button>
             : <button className="button button-primary" onClick={() => toggle(true)} type="button"><Play size={15} /> Bật máy chạy</button>}
+          <span className={`badge ${on ? 'badge-info' : 'badge-neutral'}`}>{on ? 'Đang bật' : 'Đang tắt'}</span>
           {!hasExtension && <span className="text-sm font-medium text-red-700">Chưa thấy tiện ích đồng bộ trên Chrome này.</span>}
           {status && <span className="text-sm text-slate-600">{status}</span>}
         </div>
 
-        <div className="mt-4 flex flex-wrap items-center gap-3">
-          <span className="text-sm font-semibold text-slate-700">Cách lấy dữ liệu</span>
-          <div className="flex rounded-full border border-slate-200 p-1">
-            <button type="button" onClick={() => void changeFetchMode('xml')}
-              className={`rounded-full px-4 py-1.5 text-sm font-semibold transition ${fetchMode === 'xml' ? 'bg-teal-100 text-teal-800' : 'text-slate-600 hover:bg-slate-100'}`}>
-              Tải XML
-            </button>
-            <button type="button" onClick={() => void changeFetchMode('detail')}
-              className={`rounded-full px-4 py-1.5 text-sm font-semibold transition ${fetchMode === 'detail' ? 'bg-amber-100 text-amber-800' : 'text-slate-600 hover:bg-slate-100'}`}>
-              Chỉ xem chi tiết
-            </button>
-          </div>
-          <span className="muted text-sm">
-            {fetchMode === 'detail'
-              ? 'Nhanh hơn, cổng ít chặn hơn — đủ dữ liệu làm sổ nhưng KHÔNG có file XML gốc. Áp dụng từ lượt kế tiếp.'
-              : 'Tải file XML gốc từng hóa đơn (như cũ); hóa đơn nào không tải được thì xem chi tiết.'}
-          </span>
-          {fetchModeError && <span className="text-sm font-medium text-red-700">{fetchModeError}</span>}
-        </div>
-        {isAdmin && <div className="mt-3"><SkipFetchedToggle skip={skipFetched} onChange={(value) => void changeSkipFetched(value)} /></div>}
-
+        <p className="muted mt-3 text-sm">Tải tổng hợp, tải XML hay chỉ xem chi tiết, tải mới hay gộp phiên cũ: người đẩy chọn cho từng lượt ở màn Đồng bộ hóa đơn.</p>
         <div className="mt-4">
           <PortalSyncBar
             auto={auto}

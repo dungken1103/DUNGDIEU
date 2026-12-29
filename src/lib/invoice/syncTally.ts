@@ -14,6 +14,13 @@ export const rowTallyKey = (kind: TallyKind, row: Record<string, unknown>) => `$
 /** Khóa bỏ qua web gửi tiện ích ("MST bán|ký hiệu|số") → khóa theo loại. */
 export const skipTallyKey = (kind: TallyKind, key: string) => `${kind}|${key}`;
 
+/** Phần đầu câu tổng kết sau chữ "Xong: ". Không có hóa đơn mới thì nói rõ, không ghi "0 hóa đơn". */
+export function tallyText(fetched: number, skipped: number, got = ''): string {
+  const old = skipped ? `${skipped} hóa đơn đã có từ trước (bỏ qua, chỉ cập nhật trạng thái)` : '';
+  if (fetched) return `${fetched} hóa đơn${got}${old && `, ${old}`}`;
+  return old ? `không có hóa đơn mới, ${old}` : 'cổng thuế không có hóa đơn nào trong khoảng ngày này';
+}
+
 export function tallySync(lists: TallyList[], partialKeys: Iterable<string>, baseline: ReadonlySet<string>) {
   const fetched = new Set<string>(partialKeys);
   for (const list of lists) for (const row of list.rows) fetched.add(rowTallyKey(list.kind, row));

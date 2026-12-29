@@ -93,7 +93,7 @@ export const listInvoiceVersions = async (sessionId: string) =>
   (await api.get<{ versions: InvoiceVersion[]; keepDays: number }>(`/invoice-sessions/${sessionId}/versions`)).data;
 
 /** Trang Đồng bộ lấy xong một đợt (đã gửi hóa đơn vào phiên) → chụp bản. */
-export const recordInvoiceRun = async (input: { companyId: string; year: number; summary: string; ok: boolean; fetchMode?: 'xml' | 'detail'; skipFetched?: boolean; log?: string }) =>
+export const recordInvoiceRun = async (input: { companyId: string; year: number; summary: string; ok: boolean; fetchMode?: 'xml' | 'detail' | 'list'; skipFetched?: boolean; log?: string }) =>
   (await api.post<InvoiceVersion>('/invoice-sessions/versions', input)).data;
 
 export const updateInvoiceVersion = async (id: string, patch: { note?: string; starred?: boolean }) =>
@@ -169,20 +169,3 @@ export const getInvoiceSyncMode = async () => (await api.get<{ mode: SyncMode }>
 /** Chỉ admin. */
 export const setInvoiceSyncMode = async (mode: SyncMode) =>
   (await api.put<{ mode: SyncMode }>('/tax-portal/mode', { mode })).data.mode;
-
-/**
- * Bỏ qua hóa đơn phiên công ty đã lấy từ trước (mặc định bật). Tắt = lấy lại hết từ cổng; lần chạy lại trong cùng lượt
- * vẫn bỏ qua phần lượt đó vừa lấy.
- */
-export const getSkipFetched = async () => (await api.get<{ skip: boolean }>('/tax-portal/skip-fetched')).data.skip !== false;
-
-/** Thẻ "Không có XML" có hiện với nhân viên không (mặc định có; admin luôn thấy). */
-export const getShowNoXml = async () => (await api.get<{ show: boolean }>('/tax-portal/show-no-xml')).data.show !== false;
-
-/** Chỉ admin. */
-export const setShowNoXml = async (show: boolean) =>
-  (await api.put<{ show: boolean }>('/tax-portal/show-no-xml', { show })).data.show !== false;
-
-/** Chỉ admin. */
-export const setSkipFetched = async (skip: boolean) =>
-  (await api.put<{ skip: boolean }>('/tax-portal/skip-fetched', { skip })).data.skip !== false;

@@ -9,6 +9,8 @@ import { useExcelFilter } from '../../lib/core/excelFilter';
 import type { AccountingRule, Transaction } from '../../types/transaction';
 import { SheetTable } from '../common/SheetTable';
 import { newId } from '../../lib/core/id';
+import { confirmDialog } from '../../lib/ui/confirm';
+import { useEscape } from '../../lib/ui/useEscape';
 
 interface RulesEditorProps {
   rules: AccountingRule[];
@@ -23,6 +25,8 @@ interface RulesEditorProps {
   transactions?: Transaction[];
   /** Quy tắc mới tạo từ một dòng giao dịch ("+ Quy tắc"); đổi key mỗi lần bấm. */
   seed?: { key: number; rule: Partial<AccountingRule> } | null;
+  /** Danh mục để gợi ý ô Mã đối tượng khi mở dạng hộp thoại (trong trang thì dùng chung danh sách của bảng giao dịch). */
+  objects?: { code: string; name: string }[];
 }
 
 /** Dòng có nội dung (từ khóa không bắt buộc: trống = quy tắc mặc định). */
@@ -43,18 +47,22 @@ const newRule = (): AccountingRule => ({
   objectSource: 'FIXED',
 });
 
-export function RulesEditor({ rules, saving, onSave, onClose, inline = false, transactions, seed }: RulesEditorProps) {
+export function RulesEditor({ rules, saving, onSave, onClose, inline = false, transactions, seed, objects }: RulesEditorProps) {
   const [draft, setDraft] = useState<AccountingRule[]>(rules.length ? rules : inline ? [] : [newRule()]);
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(rules);
+  // So theo nội dung: công ty tải lại (lưu mục khác) mà quy tắc không đổi thì giữ nguyên bản đang sửa.
+  const rulesKey = JSON.stringify(rules);
+  const dirty = JSON.stringify(draft.filter(isFilled)) !== JSON.stringify(rules.filter(isFilled));
+  const latestRules = useRef(rules);
+  latestRules.current = rules;
 
   // Đã lưu (công ty cập nhật) → lấy lại danh sách quy tắc mới từ máy chủ.
   useEffect(() => {
     setDraft(rules.length ? rules : inline ? [] : [newRule()]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rules]);
+  }, [rulesKey]);
 
   // "+ Quy tắc" từ một dòng giao dịch: thêm dòng quy tắc điền sẵn, mở bảng và cuộn tới.
   useEffect(() => {
@@ -236,11 +244,18 @@ export function RulesEditor({ rules, saving, onSave, onClose, inline = false, tr
     setMessage(null);
     try {
       const failed = await onSave(kept);
+      // Lấy đúng bản máy chủ vừa trả (kể cả khi nội dung không đổi, để bỏ các dòng trống).
+      if (!failed) setDraft(latestRules.current.length ? latestRules.current : inline ? [] : [newRule()]);
       setMessage(failed ? { error: true, text: `Chưa lưu được: ${failed}` } : { error: false, text: `Đã lưu ${kept.length.toLocaleString('vi-VN')} quy tắc.` });
     } catch (error) {
       setMessage({ error: true, text: `Chưa lưu được: ${error instanceof Error ? error.message : String(error)}` });
     }
   };
+  const close = async () => {
+    if (dirty && !(await confirmDialog({ title: 'Quy tắc chưa lưu', message: 'Đóng và bỏ các thay đổi chưa lưu?', confirmText: 'Bỏ thay đổi', cancelText: 'Sửa tiếp', danger: true }))) return;
+    onClose?.();
+  };
+  useEscape(() => void close(), !inline);
   const saveButton = (
     <button className="button button-primary" disabled={saving || (inline && !dirty)} onClick={() => void save()} type="button">
       {saving ? 'Đang lưu…' : 'Lưu & áp dụng'}
@@ -254,7 +269,7 @@ export function RulesEditor({ rules, saving, onSave, onClose, inline = false, tr
           <div>
             <p className="eyebrow">QUY TẮC HẠCH TOÁN</p>
             <h2><BookOpen className="mr-2 inline text-slate-400" size={17} />{rules.length} quy tắc · áp dụng cho {[...matchCounts.values()].reduce((sum, count) => sum + count, 0).toLocaleString('vi-VN')} giao dịch</h2>
-            <p className="muted mt-1">Rà bảng bên dưới, thấy giao dịch nào nên hạch toán giống nhau thì bấm <b>"+ Quy tắc"</b> ở dòng đó hoặc thêm ở đây. Lưu xong bảng tự gợi ý lại.</p>
+            <p className="muted mt-1">Giao dịch nào nên hạch toán giống nhau thì bấm <b>"+ Quy tắc"</b> ở dòng đó, hoặc thêm ở đây. Lưu xong bảng tự gợi ý lại.</p>
           </div>
           <span className="flex items-center gap-2">
             {dirty && <span className="badge badge-warn">Có thay đổi chưa lưu</span>}
@@ -276,90 +291,21 @@ export function RulesEditor({ rules, saving, onSave, onClose, inline = false, tr
   }
 
   return (
-    <div className="modal-backdrop" role="presentation" onClick={onClose}>
+    <div className="modal-backdrop" role="presentation" onClick={() => void close()}>
+      {objects && <datalist id="object-codes">{objects.map((object) => <option key={object.code} value={object.code}>{object.name}</option>)}</datalist>}
       <div className="preview-modal rules-modal" role="dialog" aria-modal="true" aria-label="Quy tắc hạch toán" onClick={(event) => event.stopPropagation()}>
         <div className="preview-header">
           <div>
             <div className="font-semibold text-slate-800">Quy tắc hạch toán</div>
             <div className="text-xs text-slate-500">{hint}</div>
           </div>
-          <button className="icon-button" onClick={onClose} aria-label="Đóng" type="button"><X size={20} /></button>
+          <button className="icon-button" onClick={() => void close()} aria-label="Đóng" type="button"><X size={20} /></button>
         </div>
         <div className="min-h-0 flex-1 overflow-auto p-4">
-            {searchBar}
-            <SheetTable sheet="rules-default" className="transaction-table rules-table">
-              <thead>
-                <tr><th>Từ khóa trong diễn giải</th>{transactions && <th title="Số giao dịch đang áp dụng quy tắc này (quy tắc đầu tiên khớp thắng)">Khớp</th>}<th>Chiều tiền</th><th>TK Nợ</th><th>TK Có</th><th>Mã đối tượng (khi không có tên IN HOA)</th><th>Diễn giải lý do</th><th>Xuất vào file</th><th /></tr>
-          <tr>
-            {['keyword', ...(transactions ? ['count'] : []), 'direction', 'debitAccount', 'creditAccount', 'object', 'reason', 'voucherType', ''].map((name, index) => (
-              <ExcelFilterCell key={index} name={name || undefined} rows={searched} state={excel} />
-            ))}
-          </tr>
-              </thead>
-              <tbody>
-                {shownDraft.map((rule) => (
-                  <tr key={rule.id}>
-                    <td><input className="text-input w-full" value={rule.keyword} placeholder="vd: nop vj|nop vietjet — trống = mặc định" onChange={(event) => update(rule.id, { keyword: event.target.value })} /></td>
-                    {transactions && (
-                      <td className="whitespace-nowrap text-center">
-                        <span className={`badge ${matchCounts.get(rule.id) ? 'badge-ok' : 'badge-neutral'}`}>{(matchCounts.get(rule.id) || 0).toLocaleString('vi-VN')} dòng</span>
-                      </td>
-                    )}
-                    <td>
-                      <select className="cell-select" value={rule.direction} onChange={(event) => update(rule.id, { direction: event.target.value as AccountingRule['direction'] })}>
-                        <option value="IN">Tiền vào</option>
-                        <option value="OUT">Tiền ra</option>
-                        <option value="ANY">Cả hai</option>
-                      </select>
-                    </td>
-                    <td><input className="text-input w-20" value={rule.debitAccount} onChange={(event) => update(rule.id, { debitAccount: event.target.value })} /></td>
-                    <td><input className="text-input w-20" value={rule.creditAccount} onChange={(event) => update(rule.id, { creditAccount: event.target.value })} /></td>
-                    <td>
-                      <select className="cell-select mb-1 w-full" value={rule.objectSource || 'FIXED'} onChange={(event) => update(rule.id, { objectSource: event.target.value as AccountingRule['objectSource'] })}>
-                        <option value="FIXED">Mã cố định</option>
-                        <option value="EMPLOYEE">Lấy từ danh sách nhân viên (người chuyển)</option>
-                      </select>
-                      {rule.objectSource !== 'EMPLOYEE' && <input className="text-input w-full" list="object-codes" value={rule.objectCode} onChange={(event) => update(rule.id, { objectCode: event.target.value })} />}
-                    </td>
-                    <td><input className="text-input w-full" value={rule.reason} placeholder="vd: Gửi tiền vào tài khoản ngân hàng" onChange={(event) => update(rule.id, { reason: event.target.value })} /></td>
-                    <td>
-                      <select className="cell-select" value={rule.voucherType || 'AUTO'} onChange={(event) => update(rule.id, { voucherType: event.target.value as AccountingRule['voucherType'] })}>
-                        <option value="AUTO">Theo chiều tiền</option>
-                        <option value="RECEIPT">Phiếu thu tiền gửi</option>
-                        <option value="PAYMENT">Phiếu chi tiền gửi</option>
-                        <option value="CASH_RECEIPT">Phiếu thu tiền mặt</option>
-                        <option value="CASH_PAYMENT">Phiếu chi tiền mặt</option>
-                      </select>
-                    </td>
-                    <td><button className="icon-button danger-icon" onClick={() => setDraft(draft.filter((item) => item.id !== rule.id))} aria-label="Xóa quy tắc" type="button"><Trash2 size={15} /></button></td>
-                  </tr>
-                ))}
-              </tbody>
-            </SheetTable>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <button className="button button-ghost" onClick={() => setDraft([...draft, newRule()])} type="button"><Plus size={14} /> Thêm quy tắc</button>
-              <button className="button button-secondary" onClick={() => fileInput.current?.click()} disabled={busy !== null} type="button">
-                <Upload size={14} /> {busy === 'import' ? 'Đang đọc…' : 'Nhập từ Excel (.xlsx, .xls)'}
-              </button>
-              <button className="button button-secondary" onClick={exportFile} disabled={busy !== null} type="button" title="Tải các quy tắc đang có ra Excel (chưa có quy tắc thì tải file mẫu)">
-                <Download size={14} /> {busy === 'export' ? 'Đang tải…' : 'Tải file Excel quy tắc / file mẫu'}
-              </button>
-              <input
-                ref={fileInput}
-                className="hidden"
-                type="file"
-                accept=".xlsx,.xls"
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  if (file) void importFile(file);
-                  event.target.value = '';
-                }}
-              />
-            </div>
-            {message && <div className={`mt-2 text-xs ${message.error ? 'text-rose-700' : 'text-emerald-700'}`}>{message.text}</div>}
+          {body}
         </div>
         <div className="flex justify-end gap-2 border-t border-slate-100 p-3">
-          <button className="button button-ghost" onClick={onClose} type="button">Hủy</button>
+          <button className="button button-ghost" onClick={() => void close()} type="button">Hủy</button>
           {saveButton}
         </div>
       </div>

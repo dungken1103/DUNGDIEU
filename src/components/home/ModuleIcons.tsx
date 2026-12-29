@@ -78,6 +78,20 @@ export function CompareIcon({ size }: { size?: number }) {
   );
 }
 
+/** Đối soát công nợ: hóa đơn và đồng tiền thu về, dấu đã thu đỏ. */
+export function DebtIcon({ size }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <rect x="7.5" y="5.5" width="23" height="30" rx="3" fill={LIGHT} stroke={BLUE} strokeWidth="2.5" />
+      <path d="M12.5 13h13M12.5 18h13M12.5 23h6" stroke={BLUE} strokeWidth="2" />
+      <circle cx="17" cy="35" r="7.5" fill="#fff" stroke={BLUE} strokeWidth="2.5" />
+      <path d="M17 31.5v7M14.5 35h5" stroke={BLUE} strokeWidth="2" />
+      <circle cx="35" cy="33" r="8.5" fill={RED} />
+      <path d="m31 33 2.8 2.8 5.2-5.4" stroke="#fff" strokeWidth="2.4" />
+    </Icon>
+  );
+}
+
 /** Phiếu xuất kho PDF → Excel: thùng hàng xuất ra, tờ phiếu, mũi tên đỏ. */
 export function StockIssueIcon({ size }: { size?: number }) {
   return (

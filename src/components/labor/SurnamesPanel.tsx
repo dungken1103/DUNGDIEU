@@ -4,6 +4,7 @@ import { api, errorMessage } from '../../lib/core/api';
 import { SheetTable } from '../common/SheetTable';
 import { matchesSearch } from '../../lib/core/text';
 import { confirmDialog } from '../../lib/ui/confirm';
+import { useEscape } from '../../lib/ui/useEscape';
 
 export interface SurnameRow {
   id: number;
@@ -28,6 +29,8 @@ export function SurnamesPanel({ rows, onChange, onClose }: { rows: SurnameRow[];
     [rows, query, source],
   );
   const userAdded = rows.filter((row) => row.source === 'user').length;
+
+  useEscape(onClose);
 
   const add = async () => {
     setBusy(true);

@@ -63,6 +63,8 @@ export interface DocResult {
   warnings: string[];
   /** Lý do bỏ qua (khớp một điều kiện skip) — không đưa vào Excel. */
   skipped?: string;
+  /** Trang ảnh chụp do AI đọc (mã trang). */
+  scan?: string;
 }
 
 export const isDocRule = (rule: unknown): rule is DocRule => !!rule && typeof rule === 'object' && (rule as { kind?: unknown }).kind === 'doc';
@@ -152,8 +154,14 @@ export function readDoc(doc: PdfDoc, rule: DocRule): DocResult {
         if (result.items.length >= 2000) break;
       }
     }
-    if (!result.items.length) result.warnings.push('Không tìm thấy dòng chi tiết nào');
   }
+  checkDoc(result, rule);
+  return result;
+}
+
+/** Đối chiếu tổng, thiếu dòng, thiếu thông tin bắt buộc → ghi vào warnings (dùng chung cho chữ PDF và trang ảnh AI đọc). */
+export function checkDoc(result: DocResult, rule: DocRule) {
+  if (rule.items && !result.items.length) result.warnings.push('Không tìm thấy dòng chi tiết nào');
   const label = (key: string) => rule.fields.find((field) => field.key === key)?.label || key;
   for (const check of rule.checks) {
     const expected = result.fields[check.field];
@@ -166,7 +174,6 @@ export function readDoc(doc: PdfDoc, rule: DocRule): DocResult {
   }
   const missing = rule.required.filter((key) => result.fields[key] === null || result.fields[key] === undefined || result.fields[key] === '');
   if (missing.length) result.warnings.push(`Thiếu: ${missing.map(label).join(', ')}`);
-  return result;
 }
 
 const sortKey = (value: DocValue) => (value && typeof value === 'object' ? value.date : String(value ?? ''));
@@ -179,7 +186,16 @@ export function orderDocs(results: DocResult[], rule: DocRule) {
   const seen = new Map<string, DocResult>();
   const duplicates: { result: DocResult; first: DocResult }[] = [];
   const kept: DocResult[] = [];
+  const scans = new Map<string, DocResult>();
   for (const result of sorted) {
+    // Trang ảnh: nhiều bảng kê cùng công ty, cùng ngày là bình thường nên không tự bỏ; giống hệt nhau thì chỉ nhắc.
+    if (result.scan) {
+      const same = JSON.stringify([result.fields, result.items]);
+      const first = result.items.length ? scans.get(same) : undefined;
+      if (!first) scans.set(same, result);
+      kept.push(first ? { ...result, warnings: [...result.warnings, `Giống hệt ${first.file} — có thể chụp trùng`] } : result);
+      continue;
+    }
     const id = rule.required.length ? rule.required.map((key) => JSON.stringify(result.fields[key])).join('|') : '';
     const first = id && !rule.required.some((key) => result.fields[key] === null) ? seen.get(id) : undefined;
     if (first) { duplicates.push({ result, first }); continue; }

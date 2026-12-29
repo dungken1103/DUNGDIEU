@@ -233,6 +233,37 @@ export function raceStop<T>(promise: Promise<T>, isStopped: () => boolean, every
   });
 }
 
+/** Nghỉ trước khi gửi lại lệnh bị "nuốt": đủ cho tiện ích xử lý xong lệnh đóng gửi trước đó. */
+export const RESEND_WAIT_MS = 1500;
+/**
+ * Tiện ích trả đúng câu "Đã dừng." khi lệnh chạy tới sát ngay sau một lệnh đóng (máy chậm, tiện ích vừa thức dậy xử lý hai lệnh
+ * cùng lúc). Người dùng không bấm Dừng mà lệnh vừa gửi đứng ngay sau một lệnh đóng → lệnh đó bị nuốt, không phải bị dừng.
+ */
+export const isSwallowed = (s: { message: string; afterCancel: boolean; stopped: boolean }) => s.afterCancel && !s.stopped && /^Đã dừng\.?$/.test(String(s.message || '').trim());
+/**
+ * Gửi lệnh chạy (`send` báo lỗi khi lượt hỏng). Lệnh bị nuốt (isSwallowed) → đóng việc cũ cho chắc (không bao giờ hai lệnh cùng
+ * chạy), nghỉ một chút rồi gửi lại ĐÚNG MỘT LẦN. Bấm Dừng lúc nào, kể cả trong lúc nghỉ, là thôi ngay.
+ */
+export async function sendWithResend<T>(send: () => Promise<T>, o: { afterCancel: boolean; isStopped: () => boolean; closeOld: () => void; onResend?: () => void; waitMs?: number }): Promise<T> {
+  const swallowed = (error: unknown) => isSwallowed({ message: error instanceof Error ? error.message : String(error), afterCancel: o.afterCancel, stopped: o.isStopped() });
+  try {
+    return await send();
+  } catch (error) {
+    if (!swallowed(error)) throw error;
+  }
+  o.closeOld();
+  o.onResend?.();
+  await raceStop(new Promise((resolve) => setTimeout(resolve, o.waitMs ?? RESEND_WAIT_MS)), o.isStopped, 100);
+  if (o.isStopped()) throw new Error('Đã dừng.');
+  try {
+    return await send();
+  } catch (error) {
+    if (!swallowed(error)) throw error;
+    o.closeOld();
+    throw new Error('Đã dừng vì tiện ích đồng bộ chưa nhận được lệnh chạy (máy đang chậm). Chờ vài giây rồi bấm chạy lại.');
+  }
+}
+
 /** Chờ 1 lời hứa tối đa ms; quá thì báo lỗi `message` (lời hứa gốc vẫn chạy nhưng không ai chờ nữa). */
 export function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {

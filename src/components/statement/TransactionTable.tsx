@@ -9,6 +9,7 @@ import { buildCatalogIndex, extractAllNames } from '../../lib/statement/objects'
 import { voucherTypeOf } from '../../lib/invoice/vouchers';
 import { fieldLabel, type RowCheck } from '../../lib/statement/reconcile';
 import { formatMoney, matchesSearch } from '../../lib/core/text';
+import { Pager } from '../common/Pager';
 import { SearchInput } from '../common/SearchInput';
 import { ExcelFilterCell, ExcelFilterStatus } from '../common/ExcelFilter';
 import { SheetTable } from '../common/SheetTable';
@@ -27,7 +28,6 @@ interface TransactionTableProps {
   /** Tên chủ tài khoản / công ty, không coi là đối tượng. */
   ownNames: string[];
   mode: TableMode;
-  onModeChange: (mode: TableMode) => void;
   onChange: (transactions: Transaction[]) => void;
   onPreview: (fileIndex: number, page: number) => void;
   onResuggest: () => void;
@@ -39,7 +39,8 @@ interface TransactionTableProps {
   onPreferCode: (objectName: string, code: string) => void;
   /** "+ Quy tắc": tạo quy tắc hạch toán mới từ một dòng giao dịch. */
   onCreateRule?: (transaction: Transaction) => void;
-  focusId?: string;
+  /** Dòng cần nhảy tới; key đổi mỗi lần bấm "Đến dòng". */
+  focus?: { id: string; key: number };
 }
 
 type ReviewFilter = 'ALL' | 'PROBLEMS' | 'UNCERTAIN' | 'IN' | 'OUT' | 'DUPLICATE';
@@ -83,7 +84,6 @@ export function TransactionTable({
   company,
   ownNames,
   mode,
-  onModeChange,
   onChange,
   onPreview,
   onResuggest,
@@ -91,8 +91,9 @@ export function TransactionTable({
   resuggestMessage,
   onPreferCode,
   onCreateRule,
-  focusId,
+  focus,
 }: TransactionTableProps) {
+  const focusId = focus?.id;
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('ALL');
   const [accountingFilter, setAccountingFilter] = useState<AccountingFilter>('ALL');
   const [page, setPage] = useState(0);
@@ -232,15 +233,19 @@ export function TransactionTable({
 
   useEffect(() => setPage(0), [mode, reviewFilter, accountingFilter, query, excel.filters, excel.sort]);
 
+  // Chỉ chạy khi bấm "Đến dòng" (focus.key đổi) — không chạy lại mỗi lần sửa ô, kẻo bộ lọc / trang đang xem bị đặt lại.
   useEffect(() => {
-    if (!focusId) return;
+    if (!focus) return;
     setReviewFilter('ALL');
     setAccountingFilter('ALL');
-    const index = transactions.findIndex((item) => item.id === focusId);
-    if (index >= 0) setPage(Math.floor(index / PAGE_SIZE));
-    const timer = setTimeout(() => document.getElementById(`row-${focusId}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 80);
-    return () => clearTimeout(timer);
-  }, [focusId, transactions]);
+    setQuery('');
+    if (excel.activeCount || excel.sort) excel.clear();
+    const index = transactions.findIndex((item) => item.id === focus.id);
+    // Đợi hiệu ứng đưa về trang đầu (do bỏ bộ lọc) chạy xong rồi mới tới trang có dòng đó.
+    const toPage = setTimeout(() => { if (index >= 0) setPage(Math.floor(index / PAGE_SIZE)); }, 0);
+    const toRow = setTimeout(() => document.getElementById(`row-${focus.id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 120);
+    return () => { clearTimeout(toPage); clearTimeout(toRow); };
+  }, [focus?.key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const replace = (id: string, update: (transaction: Transaction) => Transaction) =>
     onChange(transactions.map((item) => (item.id === id ? update(item) : item)));
@@ -251,6 +256,7 @@ export function TransactionTable({
   const updateAmount = (id: string, key: AmountField, value: string) => {
     const digits = value.replace(/[^\d-]/g, '');
     const parsed = digits ? Number(digits) : key === 'balance' ? null : 0;
+    if (Number.isNaN(parsed)) return; // gõ "-" hoặc "1-2": không phải số, giữ nguyên số cũ
     replace(id, (item) => ({ ...item, [key]: parsed, edited: true, uncertainFields: item.uncertainFields.filter((field) => field !== key) }));
   };
 
@@ -324,16 +330,16 @@ export function TransactionTable({
     );
   };
 
-  /**
-   * Nút cuối dòng: chuyển phiếu tiền gửi ↔ tiền mặt. Thu tiền gửi ↔ Phiếu chi tiền mặt (tiền mặt nộp vào ngân hàng),
-   * chi tiền gửi ↔ Phiếu thu tiền mặt (rút tiền về quỹ). TK Nợ / Có đổi theo loại phiếu mới; quy tắc không ghi đè lại.
-   */
   /** Nút cuối dòng: loại trừ khỏi phiếu thu / chi (hoặc bỏ loại trừ). Lựa chọn tay được giữ khi "Gợi ý lại". */
   const toggleExcluded = (transaction: Transaction) =>
     replace(transaction.id, (item) => item.accounting
       ? { ...item, accounting: { ...item.accounting, excluded: !item.accounting.excluded, excludedBy: undefined, manual: { ...item.accounting.manual, excluded: true } } }
       : item);
 
+  /**
+   * Nút cuối dòng: chuyển phiếu tiền gửi ↔ tiền mặt. Thu tiền gửi ↔ Phiếu chi tiền mặt (tiền mặt nộp vào ngân hàng),
+   * chi tiền gửi ↔ Phiếu thu tiền mặt (rút tiền về quỹ). TK Nợ / Có đổi theo loại phiếu mới; quy tắc không ghi đè lại.
+   */
   const toggleCash = (transaction: Transaction) => {
     const current = voucherTypeById.get(transaction.id);
     const incoming = directionOf(transaction) === 'IN';
@@ -395,16 +401,12 @@ export function TransactionTable({
       <div className="p-5 sm:p-6">
         <div className="section-heading">
           <div>
-            <h2>{mode === 'REVIEW' ? 'Kiểm tra số liệu' : 'Hạch toán'}</h2>
+            <h2>{mode === 'REVIEW' ? 'Danh sách giao dịch' : 'Bảng hạch toán'}</h2>
             <p className="muted mt-1">
               {mode === 'REVIEW'
                 ? 'Nhấp vào ô để sửa. Ô vàng là chỗ AI đọc không chắc — đối chiếu bản gốc rồi bấm ✓ để xác nhận.'
-                : 'Đối tượng lấy theo tên IN HOA trong diễn giải. Ô trống TK Nợ/Có cần điền trước khi xuất.'}
+                : 'Đối tượng lấy theo tên IN HOA trong diễn giải. Dòng vàng là còn thiếu TK Nợ / Có — bấm vào ô để điền.'}
             </p>
-          </div>
-          <div className="tab-switch">
-            <button className={mode === 'REVIEW' ? 'tab-active' : ''} onClick={() => onModeChange('REVIEW')} type="button">Kiểm tra số liệu</button>
-            <button className={mode === 'ACCOUNTING' ? 'tab-active' : ''} onClick={() => onModeChange('ACCOUNTING')} type="button">Hạch toán</button>
           </div>
         </div>
 
@@ -442,9 +444,6 @@ export function TransactionTable({
             </>
           )}
         </div>
-        {mode === 'ACCOUNTING' && !company && (
-          <div className="warning-banner mt-3">Chọn hoặc tạo công ty khách hàng ở phía trên để có danh mục đối tượng và quy tắc hạch toán.</div>
-        )}
       </div>
 
       <datalist id="object-codes">
@@ -594,7 +593,7 @@ export function TransactionTable({
                       {company?.settings.dayAmountColumnMode === 'ALL' ? (
                         !!accounting?.sameDayAmountAll?.length && (
                           <ul className="list-disc space-y-0.5 pl-4">
-                            {accounting.sameDayAmountAll.map((item) => <li key={item}><ExpandableText text={item} /></li>)}
+                            {accounting.sameDayAmountAll.map((item, at) => <li key={at}><ExpandableText text={item} /></li>)}
                           </ul>
                         )
                       ) : (
@@ -645,26 +644,21 @@ export function TransactionTable({
           </SheetTable>
         )}
       </div>
-      <div className="table-footer flex items-center justify-between gap-2">
-        <span>{visibleRows.length} / {transactions.length} giao dịch</span>
-        {pageCount > 1 && (
-          <span className="flex items-center gap-2">
-            <button className="button button-ghost" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)} type="button">Trước</button>
-            Trang {currentPage + 1}/{pageCount}
-            <button className="button button-ghost" disabled={currentPage >= pageCount - 1} onClick={() => setPage(currentPage + 1)} type="button">Sau</button>
-          </span>
-        )}
+      <div className="table-footer">
+        {pageCount > 1
+          ? <Pager total={visibleRows.length} page={currentPage + 1} pageSize={PAGE_SIZE} onPage={(next) => setPage(next - 1)} unit="giao dịch" />
+          : <span>{visibleRows.length} / {transactions.length} giao dịch</span>}
       </div>
     </section>
   );
 }
 
-/** Có tên thì liệt kê từng tên; không tách được tên thì để nguyên nội dung chi tiết. */
 /** Giá trị lọc / tìm của cột "TK đối ứng". */
 function counterOf(transaction: Transaction) {
   return [transaction.counterName, transaction.counterAccount].filter(Boolean).join(' — ');
 }
 
+/** Có tên thì liệt kê từng tên; không tách được tên thì để nguyên nội dung chi tiết. */
 function NameCell({ names, description }: { names: string[]; description: string }) {
   if (!names.length) {
     return <ExpandableText className="text-slate-500" text={description} lines={2} />;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Download, RefreshCw, X } from 'lucide-react';
+import { CheckCircle2, Download, RefreshCw } from 'lucide-react';
 import { api, errorMessage } from '../../lib/core/api';
 import { confirmDialog } from '../../lib/ui/confirm';
 
@@ -15,7 +15,7 @@ const nice = (version?: string) => {
 };
 
 /** Admin bấm cập nhật máy chủ lên bản phát hành mới nhất ngay trên web (từ máy nào mở được web cũng được). */
-export function SystemUpdatePanel({ onClose }: { onClose: () => void }) {
+export function SystemUpdatePanel() {
   const [status, setStatus] = useState<Status | null>(null);
   const [check, setCheck] = useState<Check | null>(null);
   const [checking, setChecking] = useState(false);
@@ -117,15 +117,9 @@ export function SystemUpdatePanel({ onClose }: { onClose: () => void }) {
   const canStart = !!status?.available && !running && !!check?.latest?.newer;
 
   return (
-    <div className="admin-embed" role="presentation" onClick={running ? undefined : onClose}>
-      <section className="card panel-modal" role="dialog" aria-modal="true" aria-label="Cập nhật phần mềm" onClick={(event) => event.stopPropagation()}>
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-bold text-slate-900">Cập nhật phần mềm</h2>
-            <p className="muted mt-1 text-sm">Đưa máy chủ lên bản phát hành mới nhất. Làm được từ bất kỳ máy nào mở được web này, không cần ngồi ở máy chủ.</p>
-          </div>
-          <button className="icon-button" onClick={onClose} aria-label="Đóng" type="button"><X size={18} /></button>
-        </div>
+    <div className="admin-embed">
+      <section className="card panel-modal" aria-label="Cập nhật phần mềm">
+        <p className="muted text-sm">Đưa máy chủ lên bản phát hành mới nhất. Làm được từ bất kỳ máy nào mở được web này, không cần ngồi ở máy chủ.</p>
 
         {error && <div className="error-banner mt-3" role="alert">{error}</div>}
         {status && !status.available && <div className="error-banner mt-3" role="alert">{status.reason}</div>}
@@ -143,11 +137,19 @@ export function SystemUpdatePanel({ onClose }: { onClose: () => void }) {
                   {!checking && check && !check.latest && <span className="text-amber-700">{check.problem || (check.hasToken ? 'Chưa có bản phát hành nào.' : 'Máy chủ chưa có token cập nhật: ngồi ở máy chủ, mở "Cập nhật / quay lại bản cũ…" và nhập token một lần.')}</span>}
                 </div>
               )}
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button className="button button-primary" disabled={!canStart} onClick={() => void start()} type="button">
+                  <Download size={15} /> {check?.latest?.newer ? `Cập nhật lên bản ${nice(check.latest.version)}` : 'Cập nhật'}
+                </button>
+                <button className="button button-ghost" disabled={checking || running} onClick={() => void runCheck()} type="button">
+                  <RefreshCw size={15} /> Kiểm tra lại
+                </button>
+              </div>
             </div>
 
             {running && (
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm" role="status">
-                <div className="flex items-center gap-2 font-semibold text-slate-800"><span className="spinner" /> Đang cập nhật{state?.to ? ` lên bản ${nice(state.to)}` : ''}…</div>
+                <div className="flex items-center gap-2 font-semibold text-slate-800"><span className="spinner spinner-dark" /> Đang cập nhật{state?.to ? ` lên bản ${nice(state.to)}` : ''}…</div>
                 <div className="mt-1 text-slate-600">{offline ? 'Web đang khởi động lại, trang sẽ tự cập nhật khi web lên (khoảng 1–3 phút).' : state?.message}</div>
                 <div className="muted mt-1 text-xs">Không cần làm gì, cũng không tắt máy chủ. Xong trang tự tải lại.</div>
               </div>
@@ -180,15 +182,6 @@ export function SystemUpdatePanel({ onClose }: { onClose: () => void }) {
                 {schedule.last && <div className="muted mt-2 text-xs">Lần tự chạy gần nhất ({schedule.last.at}): {schedule.last.message}</div>}
               </div>
             )}
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button className="button button-primary" disabled={!canStart} onClick={() => void start()} type="button">
-                <Download size={15} /> {check?.latest?.newer ? `Cập nhật lên bản ${nice(check.latest.version)}` : 'Cập nhật'}
-              </button>
-              <button className="button button-ghost" disabled={checking || running} onClick={() => void runCheck()} type="button">
-                <RefreshCw size={15} /> Kiểm tra lại
-              </button>
-            </div>
           </div>
         )}
       </section>

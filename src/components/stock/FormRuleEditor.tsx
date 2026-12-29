@@ -96,11 +96,11 @@ export function FormRuleEditor({ rule, onChange, disabled }: { rule: FormRule; o
         <p className="muted mb-2 text-xs">Chép đúng chữ tiêu đề cột in trên phiếu; tiêu đề in 2 dòng thì ghép bằng dấu cách. Cột không cần lấy chọn "bỏ qua".</p>
         <div className="space-y-1.5">
           {rule.columns.map((column, index) => (
-            <div key={index} className="flex flex-wrap items-center gap-2">
-              <span className="w-6 text-right text-xs text-slate-400">{index + 1}</span>
-              <input className="text-input w-64" value={column.header} disabled={disabled} placeholder="Tiêu đề cột trên phiếu" onChange={(event) => setColumn(index, { header: event.target.value })} />
+            <div key={index} className="flex items-center gap-1.5">
+              <span className="w-5 flex-none text-right text-xs text-slate-400">{index + 1}</span>
+              <input className="text-input min-w-0 flex-1" value={column.header} disabled={disabled} placeholder="Tiêu đề cột trên phiếu" onChange={(event) => setColumn(index, { header: event.target.value })} />
               <span className="text-slate-400">→</span>
-              <select className="text-input w-56" value={column.field} disabled={disabled} onChange={(event) => setColumn(index, { field: event.target.value as ColumnKey })}>
+              <select className="text-input min-w-0 flex-1" value={column.field} disabled={disabled} onChange={(event) => setColumn(index, { field: event.target.value as ColumnKey })}>
                 {COLUMN_KEYS.map((key) => <option key={key} value={key}>{COLUMN_NAMES[key]}</option>)}
               </select>
               <button className="icon-button" type="button" title="Lên" disabled={disabled || index === 0} onClick={() => moveColumn(index, -1)}><ArrowUp size={14} /></button>
@@ -159,14 +159,14 @@ function ExcelLayoutEditor({ rule, onChange, disabled }: { rule: FormRule; onCha
             </label>
           </div>
           {layout.columns.map((column, index) => (
-            <div key={index} className="flex flex-wrap items-center gap-2">
-              <span className="w-6 text-right text-xs text-slate-400">{index + 1}</span>
-              <input className="text-input w-52" value={column.header} disabled={disabled} placeholder="Tiêu đề cột trong Excel" onChange={(event) => setColumn(index, { header: event.target.value })} />
+            <div key={index} className="flex items-center gap-1.5">
+              <span className="w-5 flex-none text-right text-xs text-slate-400">{index + 1}</span>
+              <input className="text-input min-w-0 flex-1" value={column.header} disabled={disabled} placeholder="Tiêu đề cột trong Excel" onChange={(event) => setColumn(index, { header: event.target.value })} />
               <span className="text-slate-400">←</span>
-              <select className="text-input w-64" value={column.value} disabled={disabled} onChange={(event) => setColumn(index, { value: event.target.value as ExcelValue })}>
+              <select className="text-input min-w-0 flex-1" value={column.value} disabled={disabled} onChange={(event) => setColumn(index, { value: event.target.value as ExcelValue })}>
                 {EXCEL_VALUES.map((key) => <option key={key} value={key}>{EXCEL_VALUE_NAMES[key]}</option>)}
               </select>
-              <input className="text-input w-16" type="number" min={3} max={120} value={column.width ?? ''} disabled={disabled} title="Độ rộng cột" placeholder="rộng"
+              <input className="text-input w-16 flex-none" type="number" min={3} max={120} value={column.width ?? ''} disabled={disabled} title="Độ rộng cột" placeholder="rộng"
                 onChange={(event) => setColumn(index, { width: event.target.value ? Number(event.target.value) : undefined })} />
               <button className="icon-button" type="button" title="Lên" disabled={disabled || index === 0} onClick={() => moveColumn(index, -1)}><ArrowUp size={14} /></button>
               <button className="icon-button" type="button" title="Xuống" disabled={disabled || index === layout.columns.length - 1} onClick={() => moveColumn(index, 1)}><ArrowDown size={14} /></button>

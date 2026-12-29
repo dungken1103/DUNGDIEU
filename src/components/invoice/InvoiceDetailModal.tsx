@@ -1,6 +1,7 @@
-import { useEffect } from 'react';
+import { useEscape } from '../../lib/ui/useEscape';
 import { X } from 'lucide-react';
 import { formatMoney } from '../../lib/core/text';
+import type { InvoiceLink } from '../../lib/invoice/invoiceLinks';
 import { ExcelTable } from '../common/ExcelTable';
 
 export interface InvoiceLineView {
@@ -108,15 +109,20 @@ function Field({ label, value, strong }: { label: string; value?: string | numbe
 const money = (value?: number | null) => (value === undefined || value === null ? '' : formatMoney(value));
 
 /** Xem 1 hóa đơn theo bố cục tờ hóa đơn điện tử: đầu hóa đơn, người bán, người mua, bảng hàng hóa, tổng hợp thuế suất, tổng tiền. */
-export function InvoiceDetailModal({ invoice, onClose }: { invoice: InvoiceView; onClose: () => void }) {
+/** Hóa đơn này thay thế / điều chỉnh hóa đơn nào, hoặc bị hóa đơn nào thay thế / điều chỉnh. */
+export function InvoiceLinkList({ links }: { links?: InvoiceLink[] }) {
+  return <>{links?.map((link) => (
+    <div key={link.text} className={`mt-1 text-[11px] leading-snug ${link.missing ? 'text-slate-500' : 'text-slate-700'}`} data-testid="invoice-link">
+      {link.text}{link.amount !== undefined && <> ({link.amount > 0 ? '+' : ''}{formatMoney(link.amount)} ₫)</>}{link.note && <span className="text-slate-500">. Lý do: {link.note}</span>}
+    </div>
+  ))}</>;
+}
+
+export function InvoiceDetailModal({ invoice, links, onClose }: { invoice: InvoiceView; links?: InvoiceLink[]; onClose: () => void }) {
   const x = invoice.extra || {};
   const [day, month, year] = invoice.issueDate.split('/');
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useEscape(onClose);
 
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
@@ -260,7 +266,7 @@ export function InvoiceDetailModal({ invoice, onClose }: { invoice: InvoiceView;
               <Field label="Trạng thái hóa đơn" value={invoice.statusText || STATUS_LABELS[invoice.status ?? -1]} strong />
               <Field label="Kết quả kiểm tra" value={invoice.checkText} />
               <Field label="Trạng thái thanh toán" value={x.paymentStatus} />
-              <Field label="Hóa đơn liên quan" value={x.relatedInvoice} />
+              {links?.length ? <div><span className="font-semibold">Hóa đơn liên quan:</span><InvoiceLinkList links={links} /></div> : <Field label="Hóa đơn liên quan" value={x.relatedInvoice} />}
               <Field label="Thông tin khác" value={x.otherInfo} />
               {invoice.dateWarnings.length > 0 && <div className="text-amber-700">⚠ {invoice.dateWarnings.join('; ')}</div>}
             </div>

@@ -1,13 +1,12 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
-import { CompareIcon, IdCardIcon, InvoiceIcon, StatementIcon, StockIssueIcon, SyncIcon, WaveIcon } from './ModuleIcons';
+import { CompareIcon, DebtIcon, IdCardIcon, InvoiceIcon, StatementIcon, StockIssueIcon, SyncIcon, WaveIcon } from './ModuleIcons';
 import { BrandLogo } from '../BrandLogo';
 import { api, errorMessage } from '../../lib/core/api';
 import { useAuth } from '../../lib/core/auth';
-import { AccountPanel } from '../account/AccountPanel';
-import { UserMenu } from '../account/UserMenu';
+import { AccountMenu } from '../account/AccountMenu';
 
-export type ModuleId = 'statement' | 'invoices' | 'invoiceSync' | 'labor' | 'compare' | 'stockIssue';
+export type ModuleId = 'statement' | 'invoices' | 'invoiceSync' | 'labor' | 'compare' | 'stockIssue' | 'debt';
 
 interface Tile {
   id: ModuleId;
@@ -50,7 +49,7 @@ const TILES: Tile[] = [
       'Không phải mở trang hoadondientu.gdt.gov.vn',
       'Tự điền captcha, mật khẩu không lưu',
       'Mua vào / bán ra / cả hai theo khoảng ngày',
-      'Cần cài tiện ích extension-sync (bản thử)',
+      'Cần cài tiện ích Đồng bộ HĐĐT trên Chrome (một lần mỗi máy)',
     ],
     icon: <SyncIcon />,
     ready: true,
@@ -97,6 +96,20 @@ const TILES: Tile[] = [
     icon: <CompareIcon />,
     ready: true,
   },
+  {
+    id: 'debt',
+    title: 'Đối soát công nợ',
+    description: 'Ghép tiền vào ngân hàng với hóa đơn bán ra để biết hóa đơn nào đã thu, khách nào còn nợ.',
+    features: [
+      'Tiền vào từ phiên sao kê đã lưu hoặc file Excel',
+      'Hóa đơn từ phiên đồng bộ hoặc file bán hàng',
+      'Ra số hóa đơn, mã khách cho từng khoản thu',
+      'Chỗ chưa chắc để người dùng xác nhận, tải Excel',
+    ],
+    icon: <DebtIcon />,
+    ready: true,
+    beta: true,
+  },
 ];
 
 /** Danh sách chức năng cho trang quản trị (bảng bật / tắt tính năng). */
@@ -104,13 +117,11 @@ export const FEATURE_TILES = TILES.map((tile) => ({ id: tile.id, title: tile.tit
 
 /** Trang chủ: các ô chức năng của công cụ. */
 export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
-  const { user, isAdmin, isStaff, logout } = useAuth();
-  const [panel, setPanel] = useState<'account' | null>(null);
+  const { user, isAdmin } = useAuth();
   /** null = chưa tải xong: chưa hiện card nào để card đang ẩn không nháy lên. */
   const [visible, setVisible] = useState<Partial<Record<ModuleId, boolean>> | null>(null);
   /** Card nào hiện trên trang chủ của admin (menu Tính năng); null = chưa tải xong. */
   const [adminShown, setAdminShown] = useState<Record<string, boolean> | null>(null);
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -128,18 +139,6 @@ export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
     api.get<Record<string, boolean>>('/features/admin').then(({ data }) => setAdminShown(data)).catch(() => setAdminShown({}));
   }, [isAdmin]);
 
-  const toggle = async (id: ModuleId, next: boolean) => {
-    setSaving(true);
-    setError('');
-    try {
-      setVisible((await api.put<Record<ModuleId, boolean>>(`/features/${id}`, { visible: next })).data);
-    } catch (requestError) {
-      setError(await errorMessage(requestError, 'Không lưu được cài đặt ẩn / hiện card.'));
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const tiles = visible && (!isAdmin || adminShown) ? TILES.filter((tile) => (isAdmin ? adminShown?.[tile.id] !== false : visible[tile.id])) : [];
 
   return (
@@ -150,37 +149,34 @@ export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
             <div className="brand-mark"><BrandLogo /></div>
             <div className="font-bold tracking-tight text-slate-900">Dịch vụ kế toán <span className="font-normal text-slate-400">· Công cụ kế toán</span></div>
           </div>
-          <UserMenu
-            name={user?.name || ''}
-            email={user?.email || ''}
-            isAdmin={isAdmin}
-            isStaff={isStaff}
-            onAccount={() => setPanel('account')}
-            onLogout={() => void logout()}
-          />
+          <AccountMenu />
         </div>
       </header>
 
       <div className="mx-auto max-w-7xl px-4 pt-8 sm:px-6 lg:px-8">
         <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight text-slate-900">Xin chào{user?.name ? `, ${user.name}` : ''} <WaveIcon /></h1>
-        <p className="muted mt-1">Chọn chức năng để bắt đầu.</p>
+        <p className="muted mt-1">Chọn chức năng để bắt đầu.{isAdmin && ' Ẩn / hiện từng ô cho nhân viên: Trang quản trị → Tính năng.'}</p>
 
         {error && <div className="error-banner mt-4">{error}</div>}
         {visible && tiles.length === 0 && <p className="muted mt-6">Hiện chưa có chức năng nào được hiển thị. Vui lòng liên hệ quản trị viên.</p>}
 
-        <div className="mt-6 grid grid-cols-1 gap-5 md:grid-cols-2">
-          {/* Admin luôn thấy mọi card kèm nút gạt; người khác chỉ thấy card đang hiện. */}
+        <div className="mt-6 grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
+          {/* Admin thấy cả card đang ẩn với nhân viên (viền đứt + nhãn); bật / tắt ở Quản trị → Tính năng. */}
           {tiles.map((tile) => (
-            <div key={tile.id} className="relative flex">
             <button
-              className={`home-tile w-full ${tile.ready ? '' : 'home-tile-soon'} ${visible?.[tile.id] ? '' : 'home-tile-hidden'}`}
+              key={tile.id}
+              className={`home-tile ${tile.ready ? '' : 'home-tile-soon'} ${visible?.[tile.id] ? '' : 'home-tile-hidden'}`}
               onClick={() => tile.ready && onOpen(tile.id)}
               disabled={!tile.ready}
               type="button"
             >
-              <div className={`flex items-start justify-between gap-3 ${isAdmin ? 'pr-36' : ''}`}>
+              <div className="flex items-start justify-between gap-3">
                 <div className="home-tile-icon">{tile.icon}</div>
-                {tile.beta ? <span className="badge badge-warn">Thử nghiệm</span> : tile.ready ? <span className="badge badge-ok">Đang dùng</span> : <span className="badge badge-neutral">Đang phát triển</span>}
+                <div className="flex flex-wrap justify-end gap-1">
+                  {tile.beta && <span className="badge badge-warn">Thử nghiệm</span>}
+                  {!tile.ready && <span className="badge badge-neutral">Đang phát triển</span>}
+                  {isAdmin && !visible?.[tile.id] && <span className="badge badge-neutral" title="Nhân viên chưa thấy ô này. Bật ở Quản trị → Tính năng.">Đang ẩn với nhân viên</span>}
+                </div>
               </div>
               <h2 className="mt-4 text-lg font-bold text-slate-900">{tile.title}</h2>
               <p className="muted mt-1 text-sm">{tile.description}</p>
@@ -188,29 +184,12 @@ export function HomePage({ onOpen }: { onOpen: (id: ModuleId) => void }) {
                 {tile.features.map((feature) => <li key={feature}>• {feature}</li>)}
               </ul>
               {tile.ready && (
-                <span className="mt-4 inline-flex items-center gap-1 text-sm font-semibold text-teal-700">Mở <ArrowRight size={15} /></span>
+                <span className="mt-auto inline-flex items-center gap-1 pt-4 text-sm font-semibold text-teal-700">Mở <ArrowRight size={15} /></span>
               )}
             </button>
-            {/* Nằm ngoài nút mở card nên gạt không làm mở chức năng. */}
-            {isAdmin && (
-              <label className="tile-switch" title="Bật: mọi người thấy card này. Tắt: chỉ admin thấy; ai có địa chỉ vẫn dùng được.">
-                <span>{visible?.[tile.id] ? 'Đang hiện' : 'Đang ẩn'}</span>
-                <input
-                  type="checkbox"
-                  role="switch"
-                  aria-label={`Hiện card "${tile.title}" cho mọi người`}
-                  checked={!!visible?.[tile.id]}
-                  disabled={saving}
-                  onChange={(event) => void toggle(tile.id, event.target.checked)}
-                />
-              </label>
-            )}
-            </div>
           ))}
         </div>
       </div>
-
-      {panel === 'account' && <AccountPanel onClose={() => setPanel(null)} />}
     </main>
   );
 }

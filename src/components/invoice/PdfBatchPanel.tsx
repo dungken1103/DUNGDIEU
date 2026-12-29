@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownToLine, CheckCircle2, Copy, FileDown, X } from 'lucide-react';
 import { useAuth } from '../../lib/core/auth';
 import type { InvoiceView } from './InvoiceDetailModal';
+import { copyText } from '../../lib/ui/copyText';
+import { useEscape } from '../../lib/ui/useEscape';
+import { Pager } from '../common/Pager';
 import { SheetTable } from '../common/SheetTable';
 import { SHOW_KEY } from './PortalSyncBar';
 
@@ -10,6 +13,8 @@ import { SHOW_KEY } from './PortalSyncBar';
  * Lấy link + mã tra cứu đã bóc tách từ XML → tiện ích mở trang tra cứu của nhà cung cấp (cửa sổ thu nhỏ),
  * dùng chính trang đó lấy PDF → gửi về đây → máy chủ gộp 1 file .zip. Kế hoạch: docs/PLAN_TAI_PDF_GOC.md.
  */
+/** Bảng vẽ từng trang (phiên cả năm có thể vài nghìn hóa đơn). */
+const PAGE_SIZE = 100;
 type Provider = 'misa' | 'minvoice';
 type Status = 'wait' | 'ok' | 'err' | 'nocode' | 'unsupported';
 interface Row { key: string; invoice: InvoiceView; provider: Provider | null; code: string; url: string; status: Status; error?: string; savedAs?: string; downloadId?: number }
@@ -61,6 +66,9 @@ export function PdfBatchPanel({ invoices, onClose, autoStart = false }: { invoic
   const [error, setError] = useState('');
   const [zipping, setZipping] = useState(false);
   const lastEvent = useRef(0);
+  const [page, setPage] = useState(1);
+  const [copiedKey, setCopiedKey] = useState('');
+  const copyCode = async (row: Row) => { if (await copyText(row.code)) setCopiedKey(row.key); else setError('Trình duyệt không cho chép mã tra cứu.'); };
 
   const count = useMemo(() => {
     const by = (s: Status) => rows.filter((r) => r.status === s).length;
@@ -188,6 +196,8 @@ export function PdfBatchPanel({ invoices, onClose, autoStart = false }: { invoic
   const savedCount = rows.filter((r) => r.status === 'ok' && r.savedAs).length;
   const zipCount = rows.filter((r) => r.status === 'ok' && pdfs.current.has(r.key)).length;
 
+  useEscape(onClose, !running); // đang tải thì Esc không đóng (đóng là dừng lượt)
+
   const pct = runnable ? Math.round((done / runnable) * 100) : 0;
   const statusCell = (r: Row) => {
     if (r.status === 'ok' && pdfs.current.has(r.key)) {
@@ -212,9 +222,9 @@ export function PdfBatchPanel({ invoices, onClose, autoStart = false }: { invoic
             Tải PDF gốc hàng loạt{started && !running ? ' – Hoàn thành' : ''} <span className="badge badge-warn">Thử nghiệm</span>
           </h2>
           <div className="flex flex-wrap items-center gap-2">
-            {!running && <button className="button button-primary h-11 px-5 text-base" type="button" onClick={start} disabled={!runnable}><FileDown size={17} /> {started ? 'Tải lại' : 'Bắt đầu tải'}</button>}
+            {!running && <button className={`button ${zipCount ? 'button-secondary' : 'button-primary'} h-11 px-5 text-base`} type="button" onClick={start} disabled={!runnable}><FileDown size={17} /> {started ? 'Tải lại' : 'Bắt đầu tải'}</button>}
             {running && <button className="button button-secondary h-11 px-5 text-base" type="button" onClick={stop}>Dừng</button>}
-            <button className="button button-primary h-11 px-5 text-base" type="button" onClick={() => void downloadZip()} disabled={!zipCount || zipping || running}>
+            <button className={`button ${zipCount ? 'button-primary' : 'button-secondary'} h-11 px-5 text-base`} type="button" onClick={() => void downloadZip()} disabled={!zipCount || zipping || running}>
               <ArrowDownToLine size={17} /> {zipping ? 'Đang gộp…' : `Tải về cả thư mục (${zipCount} tệp)`}
             </button>
             {savedCount > 0 && <button className="button button-secondary h-11 px-5 text-base" type="button" onClick={() => showSaved()}>Mở thư mục ({savedCount} tệp)</button>}
@@ -244,21 +254,22 @@ export function PdfBatchPanel({ invoices, onClose, autoStart = false }: { invoic
           <SheetTable sheet="pdf-batch" className="transaction-table">
             <thead><tr><th>#</th><th>Ký hiệu</th><th>Số HĐ</th><th>Ngày</th><th>Người bán</th><th>Link tra cứu</th><th>Mã tra cứu</th><th>File PDF gốc</th></tr></thead>
             <tbody>
-              {rows.map((r, index) => (
+              {rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((r, index) => (
                 <tr key={r.key}>
-                  <td>{index + 1}</td>
+                  <td>{(page - 1) * PAGE_SIZE + index + 1}</td>
                   <td>{r.invoice.khmshdon}{r.invoice.khhdon}</td>
                   <td>{r.invoice.shdon}</td>
                   <td className="whitespace-nowrap">{r.invoice.issueDate}</td>
                   <td className="max-w-64 truncate" title={r.invoice.sellerName}>{r.invoice.sellerName}</td>
                   <td className="max-w-52 truncate">{r.url ? <a className="text-teal-700 underline" href={r.url} target="_blank" rel="noreferrer">{r.url.replace(/^https?:\/\//, '').replace(/\/$/, '')}</a> : '—'}</td>
-                  <td>{r.code ? <span className="inline-flex items-center gap-1 font-mono text-xs">{r.code}<button className="icon-button" type="button" title="Chép mã" onClick={() => void navigator.clipboard?.writeText(r.code)}><Copy size={12} /></button></span> : '—'}</td>
+                  <td>{r.code ? <span className="inline-flex items-center gap-1 font-mono text-xs">{r.code}<button className="icon-button" type="button" title="Chép mã" onClick={() => void copyCode(r)}><Copy size={12} /></button>{copiedKey === r.key && <span className="font-sans text-green-700">Đã chép</span>}</span> : '—'}</td>
                   <td>{statusCell(r)}</td>
                 </tr>
               ))}
             </tbody>
           </SheetTable>
         </div>
+        {rows.length > PAGE_SIZE && <Pager total={rows.length} page={page} pageSize={PAGE_SIZE} onPage={setPage} unit="hóa đơn" />}
         {isAdmin && diagnostic && (
           <details>
             <summary className="cursor-pointer text-sm font-medium text-slate-700">Thông tin kỹ thuật (admin)</summary>

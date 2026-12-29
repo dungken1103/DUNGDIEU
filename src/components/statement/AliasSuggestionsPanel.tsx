@@ -39,7 +39,8 @@ export function AliasSuggestionsPanel({ transactions, company, ownNames, busy, o
   const [suggestions, setSuggestions] = useState<AliasSuggestion[]>([]);
   const [choice, setChoice] = useState<Record<string, string>>({});
   const [ignored, setIgnored] = useState(() => readIgnored(company.id));
-  const [open, setOpen] = useState(true);
+  /** null = chưa bấm: chỉ tự mở khi có gợi ý chắc chắn để bấm thêm, còn lại thu gọn cho bảng giao dịch lên trên. */
+  const [toggled, setToggled] = useState<boolean | null>(null);
 
   useEffect(() => setIgnored(readIgnored(company.id)), [company.id]);
 
@@ -95,17 +96,15 @@ export function AliasSuggestionsPanel({ transactions, company, ownNames, busy, o
   };
 
   if (!visible.length) return null;
+  const open = toggled ?? confident.length > 0;
 
   return (
     <section className="card">
-      <button className="section-heading w-full text-left" onClick={() => setOpen(!open)} type="button">
+      <button className="section-heading w-full text-left" onClick={() => setToggled(!open)} aria-expanded={open} type="button">
         <div>
           <p className="eyebrow"><Sparkles size={12} className="mr-1 inline" />VIẾT TẮT CHƯA BIẾT</p>
           <h2>{visible.length} viết tắt chưa có trong bảng — {confident.length} gợi ý chắc chắn</h2>
-          <p className="muted mt-1">
-            Tool dò trong các giao dịch chưa có đối tượng và đoán theo chữ cái đầu, tên chứa từ đó, và giao dịch trùng tiền + ngày với hóa đơn trong sổ.
-            Bấm Thêm để đưa vào bảng viết tắt của công ty (lần sau tự áp dụng).
-          </p>
+          <p className="muted mt-1">Tool đoán từ các giao dịch chưa có đối tượng. Bấm <b>Thêm</b> để đưa vào bảng viết tắt của công ty, lần sau tự áp dụng.</p>
         </div>
         <ChevronDown className={open ? 'rotate-180 text-slate-400' : 'text-slate-400'} size={18} />
       </button>

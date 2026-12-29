@@ -84,7 +84,7 @@ function Airlines({ report }: { report: LedgerReport }) {
   return (
     <div className="mt-6">
       <p className="eyebrow">HÃNG BAY / ĐỐI TÁC NẠP TIỀN THEO ĐỢT</p>
-      <p className="muted mt-1 text-xs">Tiền chuyển cho hãng không bằng từng hóa đơn nên so tổng theo tháng. Dòng chi được nhận ra theo từ khóa trong diễn giải (sửa ở AIRLINE_GROUPS trong lib/ledgerReport.ts).</p>
+      <p className="muted mt-1 text-xs">Tiền chuyển cho hãng không bằng từng hóa đơn nên so tổng theo tháng. Dòng chi được nhận ra theo từ khóa trong diễn giải.</p>
       <div className="table-scroll mt-2">
         <ExcelTable
           style={{ minWidth: 560 }}
@@ -124,16 +124,23 @@ export function LedgerReportPanel({ transactions, company, ownNames }: LedgerRep
   const [report, setReport] = useState<LedgerReport | null>(null);
   const [ranWith, setRanWith] = useState<Transaction[] | null>(null);
   const [running, setRunning] = useState(false);
+  const [error, setError] = useState('');
 
   const hasLedger = company.sales.length > 0 || company.purchases.length > 0;
 
   // Đối chiếu mất vài giây với sao kê dài nên chỉ chạy khi bấm nút, không chạy lại mỗi lần sửa ô.
   const run = () => {
     setRunning(true);
+    setError('');
     setTimeout(() => {
-      setReport(buildLedgerReport(transactions, company, ownNames));
-      setRanWith(transactions);
-      setRunning(false);
+      try {
+        setReport(buildLedgerReport(transactions, company, ownNames));
+        setRanWith(transactions);
+      } catch (runError) {
+        setError(`Không đối chiếu được: ${runError instanceof Error ? runError.message : String(runError)}`);
+      } finally {
+        setRunning(false);
+      }
     }, 20);
   };
 
@@ -152,7 +159,8 @@ export function LedgerReportPanel({ transactions, company, ownNames }: LedgerRep
         </button>
       </div>
 
-      {!hasLedger && <p className="muted mt-4 text-xs">Chưa có sổ. Nhập sổ bán hàng / mua hàng ở mục Công ty khách hàng.</p>}
+      {error && <div className="error-banner mt-3" role="alert">{error}</div>}
+      {!hasLedger && <p className="muted mt-4 text-xs">Chưa có sổ. Nhập sổ bán hàng / mua hàng ở bước 1 "Công ty & danh mục".</p>}
       {report && ranWith !== transactions && <div className="notice-banner mt-4">Dữ liệu sao kê đã thay đổi từ lần chạy trước, bấm "Chạy lại" để cập nhật.</div>}
       {report?.range && (
         <p className="muted mt-4 text-xs">

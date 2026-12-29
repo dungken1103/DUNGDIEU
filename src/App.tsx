@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { ArrowLeft, ArrowRight, Building2, Cloud, CloudOff, LoaderCircle, Pause, Play, RotateCcw, Save, X, LayoutGrid } from 'lucide-react';
 import { BrandLogo } from './components/BrandLogo';
-import { askImportMode } from './lib/ui/confirm';
+import { askImportMode, confirmDialog } from './lib/ui/confirm';
+import { useLeaveGuard } from './lib/ui/leaveGuard';
 import { AccountPanel } from './components/account/AccountPanel';
 import { useAuth } from './lib/core/auth';
 import { AliasCard } from './components/statement/AliasCard';
@@ -20,12 +22,13 @@ import { StepNav, type Step, type StepId } from './components/statement/StepNav'
 import { SessionsPanel, sessionTitle, type SaveState, type SessionIssue, type SessionSummary } from './components/statement/SessionsPanel';
 import { TransactionTable } from './components/statement/TransactionTable';
 import { UploadZone, isInvoiceFile, isStatementFile, isTransferFile, type UploadFile } from './components/statement/UploadZone';
-import { api, downloadFile, errorMessage } from './lib/core/api';
+import { api, AUTH_EXPIRED_EVENT, downloadFile, errorMessage } from './lib/core/api';
 import { collectNewObjects, suggestAccounting, suggestAccountingAsync } from './lib/statement/accounting';
 import { autoMatchInvoices } from './lib/invoice/invoices';
 import { applyTransfers, type TransferOrder } from './lib/statement/transfers';
 import { CATEGORIES, PAYMENT_CATEGORIES, RECEIPT_CATEGORIES, categoryOf } from './lib/statement/categories';
 import { reconcile } from './lib/statement/reconcile';
+import { SessionSaver, sessionCompanyId, type OpenSession } from './lib/statement/sessionSaver';
 import { nameKey } from './lib/core/text';
 import { buildVouchers } from './lib/invoice/vouchers';
 import type {
@@ -49,6 +52,10 @@ import type {
 const POLL_INTERVAL_MS = 2000;
 /** Có chỉnh sửa thì cứ 5 giây tự lưu phiên làm việc một lần. */
 const AUTOSAVE_INTERVAL_MS = 5000;
+/** Đóng bản / đăng xuất: đợi lưu nốt tối đa chừng này rồi hỏi, không để người dùng chờ máy chủ treo. */
+const LEAVE_WAIT_MS = 9000;
+/** Một lượt lưu treo quá lâu thì coi là lỗi để nhịp tự lưu sau gửi lại. */
+const SAVE_TIMEOUT_MS = 60_000;
 
 /** Dữ liệu lưu trong phiên làm việc (đủ để mở lại mà không bóc tách lại). */
 interface SessionData {
@@ -97,10 +104,12 @@ const ruleFromTransaction = (transaction: Transaction): Partial<AccountingRule> 
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Màn hình Sao kê → MISA. onHome: nút quay về trang chủ (logo). */
 /** Thẻ "Hóa đơn đi kèm" đang ẩn (user bỏ khỏi giao diện); đặt true để hiện lại — code ghép hóa đơn vẫn còn nguyên. */
 const SHOW_INVOICE_UPLOAD = false;
 
+const NO_TRANSACTIONS: Transaction[] = [];
+
+/** Màn hình Sao kê → MISA. onHome: nút quay về trang chủ (logo). */
 export default function App({ onHome }: { onHome?: () => void } = {}) {
   const [companies, setCompanies] = useState<CompanySummary[]>([]);
   const [company, setCompany] = useState<Company | null>(null);
@@ -108,9 +117,33 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   const [rulesOpen, setRulesOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const { user, isAdmin, isStaff, logout } = useAuth();
+  /** false = trang đã gỡ hoặc vừa hết hạn đăng nhập: việc chạy ngầm phải dừng, không hỏi, không ghi gì nữa (máy có thể đã sang tài khoản khác). */
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    const stop = () => { alive.current = false; };
+    window.addEventListener(AUTH_EXPIRED_EVENT, stop);
+    return () => {
+      stop();
+      window.removeEventListener(AUTH_EXPIRED_EVENT, stop);
+    };
+  }, []);
+  // Bản mới nhất cho các việc chạy lâu (bóc tách vài phút): lúc xong phải dùng công ty / file đang chọn lúc đó, không phải lúc bấm nút.
+  const companyRef = useRef<Company | null>(null);
+  companyRef.current = company;
+  /** Lần chọn công ty gần nhất: chọn nhanh A rồi B thì câu trả lời chậm của A không được đè lên B. */
+  const companyRequest = useRef(0);
+  /** Số thứ tự của bản đang làm: tăng mỗi lần mở bản khác / làm bản mới / có kết quả bóc tách. Việc chạy lâu so số này để không ghi kết quả vào nhầm bản. */
+  const documentRef = useRef(0);
+  /** Công ty nạp cùng lúc với một bản đã có hạch toán → không gợi ý lại khi vừa mở. */
+  const companyWithDocument = useRef<Company | null>(null);
 
   const [statementFiles, setStatementFiles] = useState<UploadFile[]>([]);
   const [extractedFiles, setExtractedFiles] = useState<UploadFile[]>([]);
+  const statementFilesRef = useRef(statementFiles);
+  statementFilesRef.current = statementFiles;
+  const extractedFilesRef = useRef(extractedFiles);
+  extractedFilesRef.current = extractedFiles;
   const [statements, setStatements] = useState<StatementFile[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -126,6 +159,12 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   const [transferFiles, setTransferFiles] = useState<UploadFile[]>([]);
   const [transfers, setTransfers] = useState<TransferOrder[]>([]);
   const [transferLoading, setTransferLoading] = useState(false);
+  const transfersRef = useRef({ files: transferFiles, orders: transfers });
+  transfersRef.current = { files: transferFiles, orders: transfers };
+  const invoicesRef = useRef({ list: invoices, errors: invoiceErrors });
+  invoicesRef.current = { list: invoices, errors: invoiceErrors };
+  /** Đang bóc tách: mở bản khác giữa chừng thì cất file lệnh chuyển tiền / hóa đơn đi kèm vào đây, bóc xong vẫn dùng. */
+  const extraction = useRef<{ kept: { transfers: typeof transfersRef.current; invoices: typeof invoicesRef.current } | null } | null>(null);
 
   const [mode, setMode] = useState<TableMode>('REVIEW');
   /** Đang gợi ý hạch toán (chạy từng đợt để trang không bị treo): đã xong / tổng số dòng. */
@@ -140,11 +179,15 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   /** Chuyển bước (về đầu trang); Kiểm tra / Hạch toán đặt luôn chế độ của bảng giao dịch. */
   const goTo = useCallback((next: StepId) => {
     setStep(next);
+    setFocus(undefined);
     if (next === 'review') setMode('REVIEW');
     if (next === 'accounting') setMode('ACCOUNTING');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
-  const [focusId, setFocusId] = useState<string>();
+  // Quy tắc điền sẵn chỉ dùng một lần: rời bước Hạch toán rồi quay lại không được thêm lặp dòng đó.
+  useEffect(() => { if (step !== 'accounting') setRuleSeed(null); }, [step]);
+  /** Dòng cần nhảy tới; key đổi mỗi lần bấm để bấm lại cùng một dòng vẫn nhảy. */
+  const [focus, setFocus] = useState<{ id: string; key: number }>();
   const [preview, setPreview] = useState<{ file: UploadFile; page: number }>();
   const [override, setOverride] = useState(false);
   const [exporting, setExporting] = useState<ExportKind | null>(null);
@@ -153,7 +196,9 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [forceAi, setForceAi] = useState(false);
-  const [session, setSession] = useState<{ id: string; name: string; note: string } | null>(null);
+  const [session, setSession] = useState<{ id: string; name: string; note: string; companyId: string | null } | null>(null);
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [savedAt, setSavedAt] = useState<Date | null>(null);
   const [sessionsVersion, setSessionsVersion] = useState(0);
@@ -176,16 +221,24 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
     return data;
   }, []);
 
+  /** Trả về true nếu đã chuyển sang công ty đó. */
   const selectCompany = useCallback(async (id: string) => {
+    const request = ++companyRequest.current;
+    const isLatest = () => request === companyRequest.current;
     setCompanyBusy(true);
     try {
       const { data } = await api.get<Company>(`/companies/${id}`);
+      if (!isLatest()) return false;
       setCompany(data);
+      companyRef.current = data;
       localStorage.setItem(LAST_COMPANY_KEY, id);
+      return true;
     } catch (requestError) {
-      setError(await errorMessage(requestError, 'Không tải được công ty.'));
+      const text = await errorMessage(requestError, 'Không tải được công ty.');
+      if (isLatest()) setError(text);
+      return false;
     } finally {
-      setCompanyBusy(false);
+      if (isLatest()) setCompanyBusy(false);
     }
   }, []);
 
@@ -201,11 +254,14 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   // Danh mục / quy tắc / cài đặt thay đổi → gợi ý hạch toán lại (giữ nguyên các trường đã sửa tay).
   useEffect(() => {
     const base = transactionsRef.current;
-    if (!company || !base.length) return;
+    if (!company || !base.length || companyWithDocument.current === company) return;
+    const startedFor = documentRef.current;
     let cancelled = false;
     void suggestAccountingAsync(base, company, ownNames, (done, total) => !cancelled && setSuggesting({ done, total })).then((next) => {
       if (cancelled) return;
       setSuggesting(null);
+      // Đã mở bản khác trong lúc chờ → bản đó có hạch toán riêng, không đụng vào.
+      if (documentRef.current !== startedFor) return;
       setTransactions((current) => (current === base ? next : suggestAccounting(current, company, ownNames)));
     }).catch(async (suggestError: unknown) => {
       if (cancelled) return;
@@ -259,16 +315,29 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   }, [reconciliation, build, transactions]);
 
   // Lưu phiên: có chỉnh sửa thì cứ AUTOSAVE_INTERVAL_MS tự lưu một lần, hoặc bấm "Lưu ngay".
-  const latestSnapshot = useRef<() => object>(() => ({}));
-  latestSnapshot.current = () => ({
-    name: session?.name,
-    note: session?.note,
-    companyId: company?.id ?? null,
-    issues: sessionIssues,
-    data: { version: 1, statements, transactions, warnings, invoices, invoiceErrors } satisfies SessionData,
-  });
-  const dirty = useRef(false);
-  const saving = useRef(false);
+  // Id phiên và nội dung chụp cùng một lần vẽ nên luôn là của cùng một bản.
+  const openRef = useRef<OpenSession | null>(null);
+  openRef.current = session && {
+    id: session.id,
+    body: {
+      name: session.name,
+      note: session.note,
+      companyId: sessionCompanyId(company?.id, session.companyId),
+      issues: sessionIssues,
+      data: { version: 1, statements, transactions, warnings, invoices, invoiceErrors } satisfies SessionData,
+    },
+  };
+  const [saver] = useState(() => new SessionSaver({
+    read: () => (alive.current ? openRef.current : null),
+    put: async (id, body) => {
+      await api.put(`/sessions/${id}`, body, { timeout: SAVE_TIMEOUT_MS });
+      setSessionsVersion((value) => value + 1);
+    },
+    onState: (state) => {
+      setSaveState(state);
+      if (state === 'saved' || state === 'pending') setSavedAt(new Date());
+    },
+  }));
   // Lần chạy đầu sau khi tạo / mở phiên chỉ ghi nhận dữ liệu hiện tại, không đánh dấu là đã sửa.
   const sessionLoadedId = useRef<string | null>(null);
 
@@ -278,46 +347,107 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
       sessionLoadedId.current = session.id;
       return;
     }
-    dirty.current = true;
+    saver.markDirty();
     setSaveState((state) => (state === 'saving' ? state : 'pending'));
-  }, [session, statements, transactions, warnings, invoices, invoiceErrors, company?.id]);
+  }, [saver, session, statements, transactions, warnings, invoices, invoiceErrors, company?.id]);
 
-  const saveSession = useCallback(async () => {
-    if (!session || saving.current) return;
-    saving.current = true;
-    dirty.current = false;
-    setSaveState('saving');
-    try {
-      await api.put(`/sessions/${session.id}`, latestSnapshot.current());
-      setSaveState(dirty.current ? 'pending' : 'saved');
-      setSavedAt(new Date());
-      setSessionsVersion((value) => value + 1);
-    } catch {
-      dirty.current = true;
-      setSaveState('error');
-    } finally {
-      saving.current = false;
-    }
-  }, [session?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** Lượt tạo phiên đang chạy (POST chưa trả lời): đóng bản lúc này phải đợi, không thì bản vừa bóc tưởng là chưa lưu. */
+  const creating = useRef<Promise<string> | null>(null);
 
-  // Đóng / tải lại trang khi còn thay đổi chưa lưu → trình duyệt hỏi lại.
+  /** Tạo phiên làm việc mới từ dữ liệu đang có (sau khi bóc tách, hoặc bấm "Lưu bản này" khi lần tạo trước bị lỗi / bản cũ đã xóa). */
+  const createSession = (payload: SessionData): Promise<string> => {
+    const madeFor = documentRef.current;
+    const companyId = companyRef.current?.id ?? null;
+    const sameDocument = () => documentRef.current === madeFor;
+    const work = async () => {
+      setSaveState('saving');
+      try {
+        const { data: created } = await api.post<SessionSummary>('/sessions', { name: defaultSessionName(payload.statements), companyId, data: payload });
+        // Đã chuyển sang bản khác trong lúc chờ: phiên mới nằm trong danh sách, không gắn vào bản đang mở.
+        if (sameDocument()) {
+          // Có sửa trong lúc đang tạo phiên → nhịp tự lưu kế tiếp lưu nốt.
+          saver.dirty = transactionsRef.current !== payload.transactions || (companyRef.current?.id ?? null) !== companyId;
+          // Vẽ ngay để lượt lưu nốt đang đợi thấy phiên vừa tạo.
+          flushSync(() => {
+            setSession({ id: created.id, name: created.name, note: '', companyId });
+            setSavedAt(new Date());
+            setSaveState(saver.dirty ? 'pending' : 'saved');
+          });
+        }
+        setSessionsVersion((value) => value + 1);
+        return '';
+      } catch (sessionError) {
+        if (sameDocument()) setSaveState('error');
+        return errorMessage(sessionError, 'Không lưu được phiên làm việc.');
+      }
+    };
+    const running = work().finally(() => { if (creating.current === running) creating.current = null; });
+    creating.current = running;
+    return running;
+  };
+
+  /**
+   * Trước khi đóng bản đang mở LÚC NÀY (mở bản khác, làm bản mới, đăng xuất, có kết quả bóc tách): lưu nốt phần sửa chưa kịp tự lưu.
+   * Không lưu được thì hỏi lại — trả về false nghĩa là người dùng chọn ở lại.
+   */
+  const flushSession = async (): Promise<boolean> => {
+    const save = async () => {
+      if (creating.current) await creating.current;
+      return !!sessionRef.current && saver.flush();
+    };
+    const saved = await Promise.race([save(), sleep(LEAVE_WAIT_MS).then(() => 'slow' as const)]);
+    // Trang đã gỡ / hết hạn đăng nhập trong lúc chờ: không còn bản nào để "Ở lại" → không hỏi.
+    if (!alive.current) return false;
+    if (saved === true) return true;
+    const unsaved = !sessionRef.current;
+    if (unsaved && !transactionsRef.current.length) return true;
+    return confirmDialog({
+      title: 'Bản sao kê đang làm chưa được lưu',
+      message: unsaved ? 'Bản đang làm chưa lưu thành phiên nào nên đóng lại là mất.' : saved === 'slow' ? 'Máy chủ chưa trả lời nên các chỗ vừa sửa có thể chưa được lưu. Vẫn đóng?' : 'Không lưu được các chỗ vừa sửa. Bỏ phần sửa chưa lưu?',
+      confirmText: 'Vẫn đóng',
+      cancelText: 'Ở lại',
+      danger: true,
+    });
+  };
+  // Đăng xuất từ bất kỳ trang nào (màn hình này vẫn mở ngầm).
+  useLeaveGuard(async () => {
+    if (loading && !(await confirmDialog({
+      title: 'Đang bóc tách sao kê',
+      message: 'Đăng xuất lúc này thì kết quả đang bóc tách không được lưu thành bản làm việc; đăng nhập lại phải tải tệp lên và bấm "Bóc tách dữ liệu" lần nữa.',
+      confirmText: 'Vẫn đăng xuất',
+      cancelText: 'Ở lại',
+      danger: true,
+    }))) return false;
+    return flushSession();
+  });
+
+  // Rời màn hình sao kê (về trang chủ, sang quản trị…) thì lưu luôn, không đợi tới nhịp tự lưu.
+  useEffect(() => {
+    const flush = () => { if (saver.dirty) void saver.save(); };
+    window.addEventListener('hashchange', flush);
+    return () => window.removeEventListener('hashchange', flush);
+  }, [saver]);
+
+  // Đóng / tải lại trang khi còn thay đổi chưa lưu, đang bóc tách, hoặc bản chưa lưu thành phiên → trình duyệt hỏi lại.
+  const unsafeToLeave = useRef(false);
+  unsafeToLeave.current = loading || (!session && transactions.length > 0);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
-      if (!dirty.current && !saving.current) return;
+      if (!saver.dirty && !saver.saving && !unsafeToLeave.current) return;
       event.preventDefault();
       event.returnValue = '';
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, []);
+  }, [saver]);
 
   useEffect(() => {
     if (!session) return;
     const timer = setInterval(() => {
-      if (dirty.current) void saveSession();
+      if (saver.dirty && !saver.saving) void saver.save();
     }, AUTOSAVE_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [session?.id, saveSession]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [session?.id, saver]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const invoicesById = useMemo(() => new Map(invoices.map((invoice) => [invoice.id, invoice])), [invoices]);
   const bankNames = useMemo(() => new Map(statements.map((file) => [file.index, file.header.bankName || ''])), [statements]);
@@ -327,12 +457,17 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
     setLoading(true);
     setError('');
     setNotice('');
-    const snapshot = [...statementFiles];
+    // Bản xem trước riêng: xóa tệp khỏi ô tải lên sau đó vẫn xem lại được trang sao kê gốc.
+    const snapshot = statementFiles.map((item) => ({ ...item, previewUrl: URL.createObjectURL(item.file) }));
+    let kept = false;
+    const waiting: NonNullable<typeof extraction.current> = { kept: null };
+    extraction.current = waiting;
     try {
       const data = new FormData();
       snapshot.forEach(({ file }) => data.append('files', file));
       if (forceAi) data.append('force', 'true');
       const { data: started } = await api.post<{ jobId: string; totalChunks: number; cachedChunks: number; excelFiles?: number }>('/statement/extract', data);
+      if (!alive.current) return;
       setProgress({ done: 0, total: started.totalChunks, jobId: started.jobId, paused: false });
 
       let failures = 0;
@@ -340,6 +475,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
       const finished = (status?: ExtractionJob['status']) => status === 'DONE' || status === 'FAILED' || status === 'CANCELLED';
       while (!job || !finished(job.status)) {
         await sleep(POLL_INTERVAL_MS);
+        if (!alive.current) return;
         try {
           job = (await api.get<ExtractionJob>(`/statement/extract/${started.jobId}`)).data;
           failures = 0;
@@ -355,33 +491,75 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
       }
       if (job.status === 'FAILED' || !job.result) throw new Error(job.error || 'Bóc tách thất bại.');
 
+      if (!alive.current) return;
       const result = job.result;
-      const names = [...result.files.map((file) => file.header.accountName || ''), company?.name || ''].filter(Boolean);
-      let next = await suggestAccountingAsync(result.transactions, company, names, (done, total) => setSuggesting({ done, total }));
-      setSuggesting(null);
-      if (invoices.length) next = autoMatchInvoices(next, invoices);
-      let transferNote = '';
-      let transferList = transfers;
-      if (!transferList.length && transferFiles.length) {
+      // Đã mở bản khác trong lúc chờ → dùng file lệnh chuyển tiền / hóa đơn của lần bóc tách này (cất lại lúc đóng bản cũ), không lấy của bản đang mở.
+      const transferSource = waiting.kept?.transfers ?? transfersRef.current;
+      let transferList = transferSource.orders;
+      if (!transferList.length && transferSource.files.length) {
         // Có file lệnh chuyển tiền nhưng chưa bấm đọc → đọc luôn tại đây.
         const form = new FormData();
-        transferFiles.forEach(({ file }) => form.append('files', file));
+        transferSource.files.forEach(({ file }) => form.append('files', file));
         transferList = (await api.post<{ transfers: TransferOrder[] }>('/statement/transfers', form)).data.transfers;
-        setTransfers(transferList);
+        if (!waiting.kept) setTransfers(transferList);
       }
-      if (transferList.length) {
-        const merged = applyTransfers(next, transferList);
-        next = await suggestAccountingAsync(merged.transactions, company, names, (done, total) => setSuggesting({ done, total }));
-        setSuggesting(null);
-        transferNote = transferSummary(merged);
-      }
+      // Gợi ý theo công ty đang chọn LÚC NÀY; đổi công ty giữa chừng thì gợi ý lại theo công ty mới.
+      const suggest = async (list: Transaction[]) => {
+        for (;;) {
+          const current = companyRef.current;
+          const names = [...result.files.map((file) => file.header.accountName || ''), current?.name || ''].filter(Boolean);
+          const suggested = await suggestAccountingAsync(list, current, names, (done, total) => setSuggesting({ done, total }));
+          if (companyRef.current?.id === current?.id) return suggested;
+        }
+      };
+      let next: Transaction[];
+      let transferNote = '';
+      let used: Company | null;
+      let attached: typeof invoicesRef.current;
+      do {
+        used = companyRef.current;
+        attached = waiting.kept?.invoices ?? invoicesRef.current;
+        next = await suggest(result.transactions);
+        if (attached.list.length) next = autoMatchInvoices(next, attached.list);
+        if (transferList.length) {
+          const merged = applyTransfers(next, transferList);
+          next = await suggest(merged.transactions);
+          transferNote = transferSummary(merged);
+        }
+        // Lưu bản đang mở NGAY TRƯỚC khi thay bằng kết quả mới (gợi ý chạy vài giây, người dùng vẫn sửa được trong lúc đó).
+        const closed = await flushSession();
+        if (!alive.current) return;
+        if (!closed) {
+          // Mở bản khác đã dọn ô tải lên → trả tệp (cả file lệnh chuyển tiền) về để bấm lại được ngay.
+          if (!statementFilesRef.current.length) {
+            setStatementFiles(snapshot);
+            kept = true;
+            if (waiting.kept && !transfersRef.current.files.length && !transfersRef.current.orders.length) {
+              setTransferFiles(waiting.kept.transfers.files.map((item) => ({ ...item, previewUrl: URL.createObjectURL(item.file) })));
+              setTransfers(transferList);
+            }
+          }
+          setNotice('Đã bóc tách xong nhưng giữ lại bản đang làm. Bấm "Bóc tách dữ liệu" lần nữa để lấy kết quả (không tốn thêm lượt AI).');
+          return;
+        }
+        // Đổi công ty / sửa quy tắc đúng lúc đang lưu → gợi ý lại theo bản mới nhất. Từ đây tới lúc hiện kết quả không chờ gì nữa.
+      } while (companyRef.current !== used);
+      extractedFilesRef.current.forEach((item) => item && URL.revokeObjectURL(item.previewUrl));
+      documentRef.current += 1;
+      extraction.current = null;
       setExtractedFiles(snapshot);
+      kept = true;
+      saver.clear();
+      sessionLoadedId.current = null;
+      setSession(null);
       setStatements(result.files);
       setWarnings(result.warnings);
+      setInvoices(attached.list);
+      setInvoiceErrors(attached.errors);
       setTransactions(next);
       goTo('review');
       setOverride(false);
-      setFocusId(undefined);
+      setFocus(undefined);
       // Thông báo phần nào không tốn lượt gọi AI: tệp Excel đọc thẳng, phần PDF/ảnh đã có kết quả lưu.
       const excel = started.excelFiles || 0;
       const aiChunks = started.totalChunks - excel;
@@ -393,24 +571,19 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
         aiCalls === 0 ? 'không tốn lượt gọi AI nào' : '',
       ].filter(Boolean);
       const extractNote = excel || started.cachedChunks ? `${notes.join(' · ')}.` : '';
-      if (extractNote || transferNote) setNotice([extractNote, transferNote].filter(Boolean).join(' '));
+      // Đặt cả khi trống: bỏ thông báo "Đã mở phiên…" / lỗi của bản vừa được thay.
+      setNotice([extractNote, transferNote].filter(Boolean).join(' '));
+      setError('');
 
       // Mỗi lần bóc tách tạo một phiên làm việc mới (tự lưu các lần sửa sau đó).
-      try {
-        const payload: SessionData = { version: 1, statements: result.files, transactions: next, warnings: result.warnings, invoices, invoiceErrors };
-        const { data: created } = await api.post<SessionSummary>('/sessions', {
-          name: defaultSessionName(result.files),
-          companyId: company?.id ?? null,
-          data: payload,
-        });
-        setSession({ id: created.id, name: created.name, note: '' });
-        setSessionsVersion((value) => value + 1);
-      } catch (sessionError) {
-        setError(await errorMessage(sessionError, 'Bóc tách xong nhưng không lưu được phiên làm việc.'));
-      }
+      const failed = await createSession({ version: 1, statements: result.files, transactions: next, warnings: result.warnings, invoices: attached.list, invoiceErrors: attached.errors });
+      if (failed) setError(`Bóc tách xong nhưng chưa lưu được: ${failed} Bấm "Lưu bản này" ở đầu trang để thử lại.`);
     } catch (requestError) {
       setError(await errorMessage(requestError, requestError instanceof Error ? requestError.message : 'Đã xảy ra lỗi khi bóc tách sao kê.'));
     } finally {
+      if (extraction.current === waiting) extraction.current = null;
+      if (!kept) snapshot.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+      setSuggesting(null);
       setLoading(false);
       setProgress(null);
     }
@@ -442,24 +615,37 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   const readTransfers = async () => {
     setTransferLoading(true);
     setError('');
+    const startedFor = documentRef.current;
+    const moved = () => documentRef.current !== startedFor;
+    const movedNote = 'Bản đang làm đã đổi trong lúc đọc nên chưa ghép lệnh chuyển tiền vào bản đang mở. Muốn ghép thì chọn lại file và bấm "Đọc lệnh chuyển tiền".';
     try {
       const data = new FormData();
       transferFiles.forEach(({ file }) => data.append('files', file));
       const { data: result } = await api.post<{ transfers: TransferOrder[]; errors: string[] }>('/statement/transfers', data);
+      if (moved()) {
+        setNotice(movedNote);
+        return;
+      }
       setTransfers(result.transfers);
       const problems = result.errors.length ? ` ${result.errors.join(' ')}` : '';
-      if (!transactions.length) {
+      const base = transactionsRef.current;
+      if (!base.length) {
         setNotice(`Đã đọc ${result.transfers.length} lệnh chuyển tiền — sẽ ghép vào sao kê khi bóc tách.${problems}`);
         return;
       }
-      const merged = applyTransfers(transactions, result.transfers);
-      const next = await suggestAccountingAsync(merged.transactions, company, ownNames, (done, total) => setSuggesting({ done, total }));
-      setSuggesting(null);
-      setTransactions(next);
+      const merged = applyTransfers(base, result.transfers);
+      const next = await suggestAccountingAsync(merged.transactions, companyRef.current, ownNames, (done, total) => setSuggesting({ done, total }));
+      if (moved()) {
+        setNotice(movedNote);
+        return;
+      }
+      // Có sửa trong lúc chờ → ghép lại trên bản mới nhất, không đè mất chỗ vừa sửa.
+      setTransactions((current) => (current === base ? next : suggestAccounting(applyTransfers(current, result.transfers).transactions, companyRef.current, ownNames)));
       setNotice(`${transferSummary(merged)}${problems}`);
     } catch (requestError) {
       setError(await errorMessage(requestError, 'Không đọc được file lệnh chuyển tiền.'));
     } finally {
+      setSuggesting(null);
       setTransferLoading(false);
     }
   };
@@ -467,13 +653,18 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   const extractInvoices = async () => {
     setInvoiceLoading(true);
     setError('');
+    const startedFor = documentRef.current;
     try {
       const data = new FormData();
       invoiceFiles.forEach(({ file }) => data.append('files', file));
       const { data: result } = await api.post<{ invoices: Invoice[]; errors: string[] }>('/invoices/extract', data);
+      if (documentRef.current !== startedFor) {
+        setNotice('Bản đang làm đã đổi trong lúc đọc nên chưa ghép hóa đơn. Bấm "Đọc hóa đơn" lại nếu cần.');
+        return;
+      }
       setInvoices(result.invoices);
       setInvoiceErrors(result.errors);
-      const cleared = transactions.map((transaction) =>
+      const cleared = transactionsRef.current.map((transaction) =>
         transaction.accounting ? { ...transaction, accounting: { ...transaction.accounting, invoiceIds: [] } } : transaction,
       );
       setTransactions(autoMatchInvoices(cleared, result.invoices));
@@ -506,7 +697,9 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
     setCompanyBusy(true);
     setError('');
     try {
-      setCompany(await action(company));
+      const updated = await action(company);
+      // Đã chuyển sang công ty khác trong lúc chờ thì không kéo về công ty cũ.
+      if (companyRef.current?.id === updated.id) setCompany(updated);
       await refreshCompanies().catch(() => undefined);
       return '';
     } catch (requestError) {
@@ -522,6 +715,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
     setCompanyBusy(true);
     try {
       const { data } = await api.post<Company>('/companies', { name });
+      companyRequest.current += 1;
       setCompany(data);
       localStorage.setItem(LAST_COMPANY_KEY, data.id);
       await refreshCompanies();
@@ -638,7 +832,8 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   const persistNewObjects = async (current: Company, objects: CatalogObject[]) => {
     if (!objects.length) return;
     const { data } = await api.post<Company>(`/companies/${current.id}/objects`, { objects });
-    setCompany(data);
+    // Đã chuyển sang công ty khác trong lúc chờ thì không kéo về công ty cũ.
+    if (companyRef.current?.id === data.id) setCompany(data);
     await refreshCompanies();
   };
 
@@ -675,8 +870,9 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
   };
 
   const runExport = async (kind: ExportKind) => {
-    if (!exportFormat) return;
-    const format = exportFormat;
+    // Sao kê chi tiết và danh sách đối tượng mới không phụ thuộc phần mềm nhận file.
+    if (!exportFormat && kind !== 'statement' && kind !== 'new-objects') return;
+    const format = exportFormat || 'ASP';
     // Mẫu ASP giữ tên file cũ; AMIS / SME thêm đuôi tên phần mềm (giống tên máy chủ đặt).
     const voucherFile = (name: string) => `${name}${format === 'ASP' ? '' : `_${format}`}.xlsx`;
     setExporting(kind);
@@ -718,20 +914,27 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
     }
   };
 
+  /** Xem trang sao kê gốc; tệp gốc không còn thì báo rõ thay vì bấm không có gì xảy ra. */
+  const openSource = (fileIndex: number, page: number) => {
+    const file = extractedFiles[fileIndex];
+    if (file) setPreview({ file, page });
+    else setError(`Không có tệp gốc "${statements.find((item) => item.index === fileIndex)?.name || ''}" để xem (tệp chưa tải lại được từ máy chủ).`);
+  };
+
   const openIssue = (issue: Issue, targetMode: TableMode) => {
     if (issue.transactionId) {
       setStep(targetMode === 'REVIEW' ? 'review' : 'accounting');
       setMode(targetMode);
-      setFocusId(issue.transactionId);
+      setFocus({ id: issue.transactionId, key: Date.now() });
       // Bảng giao dịch chỉ có sau khi bước mới hiển thị.
       setTimeout(() => document.getElementById('transactions')?.scrollIntoView({ behavior: 'smooth' }), 50);
-    } else if (issue.fileIndex !== undefined && extractedFiles[issue.fileIndex]) {
-      setPreview({ file: extractedFiles[issue.fileIndex], page: issue.page || 1 });
-    }
+    } else if (issue.fileIndex !== undefined) openSource(issue.fileIndex, issue.page || 1);
   };
 
   const reset = () => {
-    [...statementFiles, ...invoiceFiles, ...transferFiles].forEach(({ previewUrl }) => URL.revokeObjectURL(previewUrl));
+    documentRef.current += 1;
+    if (extraction.current && !extraction.current.kept) extraction.current.kept = { transfers: transfersRef.current, invoices: invoicesRef.current };
+    [...statementFiles, ...invoiceFiles, ...transferFiles, ...extractedFiles].forEach((item) => item && URL.revokeObjectURL(item.previewUrl));
     setStatementFiles([]);
     setTransferFiles([]);
     setTransfers([]);
@@ -746,7 +949,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
     setError('');
     setNotice('');
     // Phiên đã lưu vẫn còn trong danh sách, chỉ đóng lại.
-    dirty.current = false;
+    saver.clear();
     sessionLoadedId.current = null;
     setSession(null);
     setSaveState('idle');
@@ -760,15 +963,38 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
     try {
       const { data: saved } = await api.get<SessionSummary & { data: SessionData }>(`/sessions/${id}`);
       const data = saved.data;
+      // Nạp công ty của bản lưu TRƯỚC khi đóng bản đang mở: từ lúc lưu nốt tới lúc hiện bản mới không chờ gì nữa.
+      let nextCompany = companyRef.current;
+      let companyError = '';
+      if (saved.companyId && saved.companyId !== nextCompany?.id) {
+        try {
+          nextCompany = (await api.get<Company>(`/companies/${saved.companyId}`)).data;
+        } catch (requestError) {
+          // Đã xóa / hết quyền / lỗi mạng → bỏ chọn, tránh hạch toán theo nhầm công ty đang chọn. Bản lưu vẫn giữ công ty cũ.
+          nextCompany = null;
+          companyError = await errorMessage(requestError, 'Không tải được công ty.');
+        }
+      }
+      if (!(await flushSession())) return;
       reset();
-      if (saved.companyId && saved.companyId !== company?.id) await selectCompany(saved.companyId);
+      const openedAs = documentRef.current;
+      // Lần chọn công ty đang chờ trả lời (nếu có) không được đè lên công ty của bản vừa mở.
+      companyRequest.current += 1;
+      setCompanyBusy(false);
+      if (companyRef.current?.id !== nextCompany?.id) {
+        companyWithDocument.current = nextCompany;
+        companyRef.current = nextCompany;
+        setCompany(nextCompany);
+        if (nextCompany) localStorage.setItem(LAST_COMPANY_KEY, nextCompany.id);
+      }
       setStatements(data.statements || []);
       setTransactions(data.transactions || []);
       setWarnings(data.warnings || []);
       setInvoices(data.invoices || []);
       setInvoiceErrors(data.invoiceErrors || []);
       goTo('review');
-      setSession({ id: saved.id, name: saved.name, note: saved.note });
+      setSession({ id: saved.id, name: saved.name, note: saved.note, companyId: saved.companyId });
+      if (companyError) setError(`Không mở được công ty của bản này: ${companyError} Bản lưu vẫn giữ công ty cũ; muốn hạch toán tiếp thì chọn công ty ở bước "Công ty & danh mục".`);
       setSavedAt(new Date(saved.updatedAt));
       setSaveState('saved');
       setNotice(
@@ -784,8 +1010,9 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
           const restored = new File([response.data], file.name, { type: response.data.type });
           files[file.index] = { id: `${file.hash}-${file.index}`, file: restored, previewUrl: URL.createObjectURL(restored) };
         }),
-      ).catch(() => setNotice('Đã mở phiên nhưng không tải lại được tệp sao kê gốc để xem trang.'));
-      setExtractedFiles(files);
+      ).catch(() => { if (documentRef.current === openedAs) setNotice('Đã mở phiên nhưng không tải lại được tệp sao kê gốc để xem trang.'); });
+      if (documentRef.current === openedAs) setExtractedFiles(files);
+      else files.forEach((item) => item && URL.revokeObjectURL(item.previewUrl));
     } catch (requestError) {
       setError(await errorMessage(requestError, 'Không mở được phiên làm việc.'));
     } finally {
@@ -817,6 +1044,8 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
     },
     { id: 'export', label: 'Xuất file', disabled: !transactions.length, hint: transactions.length ? (blockingIssues.length ? `${blockingIssues.length} lỗi chặn` : 'Sẵn sàng') : undefined },
   ];
+  /** Người dùng tự chuyển bước: bỏ thông báo xanh của bước trước. */
+  const moveTo = (next: StepId) => { setNotice(''); goTo(next); };
   const stepIndex = steps.findIndex((item) => item.id === step);
   const previousStep = steps[stepIndex - 1];
   const nextStep = steps[stepIndex + 1];
@@ -840,11 +1069,15 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
                         : savedAt ? <><Cloud size={13} className="text-emerald-600" /> Đã lưu {savedAt.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}</> : null}
                   </span>
                   {(saveState === 'pending' || saveState === 'error') && (
-                    <button className="link-button" onClick={() => void saveSession()} type="button"><Save size={12} /> Lưu ngay</button>
+                    <button className="link-button" onClick={() => void saver.save()} type="button"><Save size={12} /> Lưu ngay</button>
                   )}
                 </div>
               ) : (
-                <div className="text-xs text-slate-500">Chưa mở bản làm việc nào</div>
+                transactions.length > 0 && !loading
+                  ? <div className="flex items-center gap-2 text-xs text-rose-700"><CloudOff size={13} /> Bản này chưa được lưu
+                      <button className="link-button" disabled={saveState === 'saving'} onClick={async () => { const failed = await createSession({ version: 1, statements, transactions, warnings, invoices, invoiceErrors }); setError(failed); }} type="button"><Save size={12} /> Lưu bản này</button>
+                    </div>
+                  : <div className="text-xs text-slate-500">{company?.name || 'Chưa mở bản làm việc nào'}</div>
               )}
             </div>
           </div>
@@ -855,7 +1088,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
               </button>
             )}
             {transactions.length > 0 && (
-              <button className="button button-secondary" onClick={async () => { if (dirty.current) await saveSession(); reset(); goTo('statement'); }} title="Đóng bản đang làm (đã tự lưu) để tải sao kê khác" type="button">
+              <button className="button button-secondary" disabled={loading || openingSession} onClick={async () => { if (await flushSession()) { reset(); goTo('statement'); } }} title="Đóng bản đang làm (đã tự lưu) để tải sao kê khác" type="button">
                 <RotateCcw size={15} /> <span className="hidden sm:inline">Làm bản mới</span>
               </button>
             )}
@@ -869,7 +1102,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
             />
           </div>
         </div>
-        <StepNav steps={steps} active={step} onSelect={goTo} />
+        <StepNav steps={steps} active={step} onSelect={moveTo} />
       </header>
 
       <div className="page-wide pt-6">
@@ -904,7 +1137,6 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
                 onSaveRules={(rules) => void saveRules(rules)}
                 lastEdit={companyLastEdit}
               />
-              <KeysSummary />
             </>
           )}
 
@@ -958,11 +1190,15 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
                       </div>
                     </div>
                   ) : (
-                    <label className="mt-4 flex items-center gap-2 text-xs text-slate-600" title="Mặc định tệp đã từng bóc tách sẽ dùng lại kết quả đã lưu, không tốn lượt gọi AI.">
-                      <input type="checkbox" checked={forceAi} onChange={(event) => setForceAi(event.target.checked)} />
-                      Đọc lại bằng AI (bỏ qua kết quả đã lưu của tệp đã từng bóc tách)
-                    </label>
+                    <div className="mt-4">
+                      <label className="flex items-center gap-2 text-xs text-slate-600" title="Mặc định tệp đã từng bóc tách sẽ dùng lại kết quả đã lưu, không tốn lượt gọi AI.">
+                        <input type="checkbox" checked={forceAi} onChange={(event) => setForceAi(event.target.checked)} />
+                        Đọc lại bằng AI (bỏ qua kết quả đã lưu của tệp đã từng bóc tách)
+                      </label>
+                      <KeysSummary />
+                    </div>
                   )}
+                  storageNote="Tệp gốc được lưu trên máy chủ để mở lại bản này và xem trang gốc."
                 />
                 <UploadZone
                   files={transferFiles}
@@ -999,22 +1235,19 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
                 companyId={company?.id ?? null}
                 companyNames={new Map(companies.map((item) => [item.id, item.name]))}
                 current={session}
-                saveState={saveState}
-                savedAt={savedAt}
                 issues={sessionIssues}
                 refreshKey={sessionsVersion}
                 opening={openingSession}
                 onOpen={(id) => void openSession(id)}
                 onChange={(patch) => setSession((current) => (current ? { ...current, ...patch } : current))}
-                onSaveNow={() => void saveSession()}
-                onDeleted={(id) => session?.id === id && setSession(null)}
+                onDeleted={(id) => { if (sessionRef.current?.id === id) { saver.clear(); setSession(null); setSaveState('idle'); setSavedAt(null); } }}
               />
             </>
           )}
 
           {/* ---------- 3. Kiểm tra số liệu ---------- */}
           {step === 'review' && transactions.length > 0 && (
-            <ReconciliationPanel reconciliation={reconciliation} warnings={warnings} onOpenIssue={(issue) => openIssue(issue, 'REVIEW')} />
+            <ReconciliationPanel reconciliation={reconciliation} warnings={warnings} onOpenPage={openSource} onGoToRow={(issue) => openIssue(issue, 'REVIEW')} />
           )}
 
           {/* ---------- 4. Hạch toán ---------- */}
@@ -1032,14 +1265,18 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
                   company={company}
                   ownNames={ownNames}
                   busy={companyBusy}
+                  key={company.id}
                   onAdd={(additions) => void addAliases(additions)}
                 />
               )}
-              {company && <AliasCard company={company} busy={companyBusy} onSave={(aliases) => void saveAliases(aliases)} />}
-              {company && (
-                <RulesEditor inline rules={company.rules} saving={companyBusy} onSave={saveRules} transactions={transactions} seed={ruleSeed} />
-              )}
             </>
+          )}
+          {/* Giữ nguyên (chỉ ẩn) khi sang bước khác để không mất viết tắt / quy tắc đang sửa dở. */}
+          {company && transactions.length > 0 && (
+            <div className="tool-grid" hidden={step !== 'accounting'}>
+              <AliasCard key={`alias-${company.id}`} company={company} busy={companyBusy} onSave={saveAliases} />
+              <RulesEditor key={`rules-${company.id}`} inline rules={company.rules} saving={companyBusy} onSave={saveRules} transactions={step === 'accounting' ? transactions : NO_TRANSACTIONS} seed={ruleSeed} />
+            </div>
           )}
 
           {(step === 'review' || step === 'accounting') && transactions.length > 0 && (
@@ -1054,17 +1291,19 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
                 company={company}
                 ownNames={ownNames}
                 mode={mode}
-                onModeChange={(next) => goTo(next === 'REVIEW' ? 'review' : 'accounting')}
                 onChange={setTransactions}
-                onPreview={(fileIndex, page) => extractedFiles[fileIndex] && setPreview({ file: extractedFiles[fileIndex], page })}
+                onPreview={openSource}
                 suggesting={suggesting}
                 resuggestMessage={resuggestMessage}
                 onResuggest={() => {
                   const base = transactions;
+                  const startedFor = documentRef.current;
                   setResuggestMessage('');
                   setSuggesting({ done: 0, total: base.length });
                   void suggestAccountingAsync(base, company, ownNames, (done, total) => setSuggesting({ done, total })).then((next) => {
                     setSuggesting(null);
+                    // Đã mở bản khác trong lúc chờ → kết quả này không còn dùng.
+                    if (documentRef.current !== startedFor) return;
                     // Đếm dòng thay đổi đối tượng / TK / loại phiếu để báo cho người dùng.
                     const key = (item: Transaction) => {
                       const a = item.accounting;
@@ -1075,7 +1314,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
                       `Đã gợi ý lại ${next.length.toLocaleString('vi-VN')} dòng · ${changed ? `${changed.toLocaleString('vi-VN')} dòng thay đổi` : 'không có dòng nào thay đổi'}`,
                     );
                     setTimeout(() => setResuggestMessage(''), 10000);
-                    setTransactions((current) => (current === base ? next : suggestAccounting(current, company, ownNames)));
+                    setTransactions((current) => (current === base ? next : suggestAccounting(current, companyRef.current, ownNames)));
                   }).catch((suggestError: unknown) => {
                     // Trước đây lỗi ở đây làm nút kẹt mãi ở "đang gợi ý" → giờ mở lại nút và báo lỗi.
                     console.error('[Gợi ý lại]', suggestError);
@@ -1085,7 +1324,7 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
                 }}
                 onPreferCode={(name, code) => void preferCode(name, code)}
                 onCreateRule={company ? (transaction) => setRuleSeed({ key: Date.now(), rule: ruleFromTransaction(transaction) }) : undefined}
-                focusId={focusId}
+                focus={focus}
               />
             </div>
           )}
@@ -1142,10 +1381,10 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
           {/* Chuyển bước: luôn ở cuối nội dung. */}
           <div className="step-footer">
             {previousStep ? (
-              <button className="button button-ghost" onClick={() => goTo(previousStep.id)} type="button"><ArrowLeft size={15} /> {previousStep.label}</button>
+              <button className="button button-ghost" onClick={() => moveTo(previousStep.id)} type="button"><ArrowLeft size={15} /> {previousStep.label}</button>
             ) : <span />}
             {nextStep && (
-              <button className="button button-primary" disabled={nextStep.disabled} onClick={() => goTo(nextStep.id)} title={nextStep.disabled ? 'Cần tải sao kê lên trước' : undefined} type="button">
+              <button className="button button-primary" disabled={nextStep.disabled} onClick={() => moveTo(nextStep.id)} title={nextStep.disabled ? 'Cần tải sao kê lên trước' : undefined} type="button">
                 Tiếp: {nextStep.label} <ArrowRight size={15} />
               </button>
             )}
@@ -1156,7 +1395,13 @@ export default function App({ onHome }: { onHome?: () => void } = {}) {
       <ImagePreviewModal file={preview?.file} page={preview?.page} onClose={() => setPreview(undefined)} />
       {accountOpen && <AccountPanel onClose={() => setAccountOpen(false)} />}
       {rulesOpen && company && (
-        <RulesEditor rules={company.rules} saving={companyBusy} onSave={saveRules} onClose={() => setRulesOpen(false)} />
+        <RulesEditor
+          rules={company.rules}
+          saving={companyBusy}
+          onSave={saveRules}
+          onClose={() => setRulesOpen(false)}
+          objects={[...company.customers, ...company.suppliers, ...(company.employees || [])]}
+        />
       )}
     </main>
   );

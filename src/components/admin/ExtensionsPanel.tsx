@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Upload, X } from 'lucide-react';
+import { Upload } from 'lucide-react';
 import { api, errorMessage } from '../../lib/core/api';
 import { EXTENSIONS, bundledVersions, isNewer, type Uploaded } from '../../lib/core/extensions';
 import { confirmDialog } from '../../lib/ui/confirm';
 
 /** Admin đẩy tệp .zip tiện ích bản mới lên web — người dùng tải được ngay, không phải cập nhật app. */
-export function ExtensionsPanel({ onClose }: { onClose: () => void }) {
+export function ExtensionsPanel() {
   const [uploaded, setUploaded] = useState<Uploaded | null>(null);
   const [bundled, setBundled] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -42,15 +42,9 @@ export function ExtensionsPanel({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="admin-embed" role="presentation" onClick={onClose}>
-      <section className="card panel-modal" role="dialog" aria-modal="true" aria-label="Tiện ích trình duyệt" onClick={(event) => event.stopPropagation()}>
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-bold text-slate-900">Tiện ích trình duyệt</h2>
-            <p className="muted mt-1 text-sm">Đẩy tệp .zip của tiện ích lên đây, người dùng bấm "Tải tiện ích" là nhận bản mới nhất. Đồng bộ HĐĐT: đẩy zip tạo bằng "Dong goi tien ich.bat" (có chữ ký) thì mọi máy mở web là tự cập nhật ngay, không cần cài lại.</p>
-          </div>
-          <button className="icon-button" onClick={onClose} aria-label="Đóng" type="button"><X size={18} /></button>
-        </div>
+    <div className="admin-embed">
+      <section className="card panel-modal" aria-label="Tiện ích trình duyệt">
+        <p className="muted text-sm">Đẩy tệp .zip của tiện ích lên đây, người dùng bấm "Tải tiện ích" là nhận bản mới nhất. Đồng bộ HĐĐT: đẩy zip tạo bằng "Dong goi tien ich.bat" (có chữ ký) thì mọi máy mở web là tự cập nhật ngay, không cần cài lại.</p>
         {error && <div className="error-banner mt-3" role="alert">{error}</div>}
         {message && <p className="mt-3 text-sm font-semibold text-emerald-700" role="status">✓ {message}</p>}
         <div className="mt-4 space-y-3">

@@ -29,7 +29,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .home-tile-soon { opacity: .75; cursor: default; background: #fbfcfd; }
 .home-tile-soon:disabled { opacity: .8; }
 .home-tile-hidden { border-style: dashed; background: #f8fafc; }
-.tile-switch { position: absolute; top: 22px; right: 22px; display: inline-flex; align-items: center; gap: 8px; color: #475569; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.tile-switch { display: inline-flex; align-items: center; gap: 8px; color: #475569; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .tile-switch input { position: relative; width: 40px; height: 22px; margin: 0; appearance: none; border-radius: 999px; background: #cbd5e1; cursor: pointer; transition: background .15s ease; }
 .tile-switch input::before { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: white; box-shadow: 0 1px 2px rgba(15,23,42,.3); transition: transform .15s ease; }
 .tile-switch input:checked { background: #1e4e9e; }
@@ -50,6 +50,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .card.p-0 { padding: 0; }
 .section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .section-heading h2 { margin: 2px 0 0; font-size: 19px; font-weight: 700; letter-spacing: -.02em; }
+.section-heading p.muted { font-size: 13.5px; line-height: 1.5; }
 .eyebrow { margin: 0; color: #1e4e9e; font-size: 11px; font-weight: 800; letter-spacing: .12em; }
 .muted { color: #8491a4; }
 .count-badge { border-radius: 20px; background: #f1f5f9; padding: 6px 11px; color: #64748b; font-size: 12px; font-weight: 600; white-space: nowrap; }
@@ -121,6 +122,10 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .info-field input { border: 0; outline: none; color: #1e293b; font-size: 14px; font-weight: 600; }
 .export-bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; border: 1px solid #dceee9; border-radius: 14px; background: #f2f6fc; padding: 16px 19px; }
 .export-select { min-height: 38px; border: 1px solid #dce5e9; border-radius: 8px; background: white; padding: 0 10px; color: #334155; font-size: 13px; }
+/* Bước Hạch toán: hai thẻ "Viết tắt" và "Quy tắc" thu gọn thì nằm cạnh nhau, mở ra thì chiếm cả hàng. */
+.tool-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.tool-grid[hidden] { display: none; }
+.tool-grid > .card:has(> button[aria-expanded="true"]) { grid-column: 1 / -1; }
 .page-footer { padding: 25px 0 0; color: #94a3b8; font-size: 12px; text-align: center; }
 .error-banner { margin-bottom: 17px; border: 1px solid #fecaca; border-radius: 9px; background: #fff1f2; padding: 11px 14px; color: #b91c1c; font-size: 13px; }
 .modal-backdrop { position: fixed; z-index: 20; inset: 0; display: grid; place-items: center; background: rgba(15,23,42,.65); padding: 20px; }
@@ -140,14 +145,19 @@ body:has(.modal-backdrop) { overflow: hidden; }
 .panel-modal > .table-scroll { flex: 0 1 auto; min-height: 0; max-height: none; }
 /* Cột nút thao tác luôn thấy ở mép phải khi bảng rộng hơn cửa sổ. */
 .users-table { min-width: 900px; }
-.users-table th:last-child, .users-table td:last-child { position: sticky; right: 0; z-index: 1; }
-.users-table td:last-child { background: white; }
-.users-table :is(th, td):last-child { box-shadow: -1px 0 0 #cbd5e1; }
+/* Bảng quản trị: gọn vừa khung ở màn 1280 để cột nút không che cột bên cạnh; hẹp hơn mới phải cuộn ngang. */
+.admin-table { min-width: 800px; }
+.admin-table th { padding-inline: 7px; }
+.admin-table td { padding-inline: 6px; }
+.admin-table td .button { padding-inline: 9px; }
+/* Cột nút bấm (cuối bảng) luôn thấy dù bảng rộng hơn khung. */
+:is(.users-table, .actions-table) :is(th, td):last-child { position: sticky; right: 0; z-index: 1; box-shadow: -1px 0 0 #cbd5e1; }
+:is(.users-table, .actions-table) td:last-child { background: white; }
 /* Màn hình nhỏ / thấp: cả cửa sổ cuộn, bảng không cuộn dọc riêng. */
 @media (max-width: 640px), (max-height: 480px) {
   .panel-modal { overflow-y: auto; }
   .panel-modal > .table-scroll { flex: none; }
-  .users-table th:last-child, .users-table td:last-child { position: static; }
+  :is(.users-table, .actions-table) :is(th, td):last-child { position: static; }
 }
 .preview-modal { display: flex; width: min(950px, 100%); height: min(850px, 92vh); flex-direction: column; overflow: hidden; border-radius: 14px; background: white; box-shadow: 0 20px 70px rgba(0,0,0,.25); }
 .preview-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid #e8edf4; padding: 11px 15px; }
@@ -267,6 +277,7 @@ body:has(.modal-backdrop) { overflow: hidden; }
   .section-heading h2 { font-size: 16px; }
   .export-bar { align-items: flex-start; flex-direction: column; }
   .export-bar > div:last-child { width: 100%; }
+  .tool-grid { grid-template-columns: 1fr; }
   .export-select { flex: 1; min-width: 0; }
 }
 

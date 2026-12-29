@@ -1,5 +1,5 @@
 import type { CatalogObject, Company } from '../../types/transaction';
-import { abbreviates, coreNameKey, nameKey, nameWords, normalizeText, stripDiacritics } from '../core/text';
+import { abbreviates, coreNameKey, nameKey, nameWords, normalizeText, stripDiacritics } from '../core/text.ts';
 
 const SURNAMES = new Set([
   'NGUYEN', 'TRAN', 'LE', 'PHAM', 'HOANG', 'HUYNH', 'PHAN', 'VU', 'VO', 'DANG', 'BUI', 'DO', 'HO', 'NGO',

@@ -3,24 +3,29 @@ import { AlertTriangle, CircleCheck, Eye, HelpCircle } from 'lucide-react';
 import type { Issue } from '../../types/transaction';
 import type { Reconciliation } from '../../lib/statement/reconcile';
 import { formatMoney } from '../../lib/core/text';
-import { ExcelTable } from '../common/ExcelTable';
 
 interface ReconciliationPanelProps {
   reconciliation: Reconciliation;
   warnings: string[];
-  onOpenIssue: (issue: Issue) => void;
+  /** Xem trang sao kê gốc (tệp thứ mấy, trang mấy). */
+  onOpenPage: (fileIndex: number, page: number) => void;
+  /** Nhảy tới dòng giao dịch bị lỗi trong bảng bên dưới. */
+  onGoToRow: (issue: Issue) => void;
 }
 
 const ISSUE_PREVIEW = 8;
+
+const money = (value: number | null) => (value === null ? '—' : formatMoney(value));
 
 function MatchIcon({ value }: { value: boolean | null }) {
   if (value === null) return <span title="Không có số in trên sao kê để so"><HelpCircle size={14} className="text-amber-500" /></span>;
   return value ? <CircleCheck size={14} className="text-emerald-600" /> : <AlertTriangle size={14} className="text-rose-600" />;
 }
 
-export function ReconciliationPanel({ reconciliation, warnings, onOpenIssue }: ReconciliationPanelProps) {
+export function ReconciliationPanel({ reconciliation, warnings, onOpenPage, onGoToRow }: ReconciliationPanelProps) {
   const [showAll, setShowAll] = useState(false);
   const issues = [...reconciliation.issues].sort((a, b) => (a.level === b.level ? 0 : a.level === 'error' ? -1 : 1));
+  const warningCount = reconciliation.issues.length - reconciliation.errorCount;
   const visible = showAll ? issues : issues.slice(0, ISSUE_PREVIEW);
 
   return (
@@ -32,7 +37,7 @@ export function ReconciliationPanel({ reconciliation, warnings, onOpenIssue }: R
           <p className="muted mt-1">Số dư đầu kỳ + Thu − Chi phải bằng số dư cuối kỳ; tổng phát sinh phải khớp dòng "Tổng số".</p>
         </div>
         <span className={`status-pill ${reconciliation.errorCount ? 'status-pill-error' : 'status-pill-ok'}`}>
-          {reconciliation.errorCount ? `${reconciliation.errorCount} lỗi cần xử lý` : 'Khớp hoàn toàn'}
+          {reconciliation.errorCount ? `${reconciliation.errorCount} lỗi cần xử lý` : warningCount ? `Không có lỗi · ${warningCount} chỗ cần xem lại` : 'Khớp hoàn toàn'}
         </span>
       </div>
 
@@ -49,28 +54,21 @@ export function ReconciliationPanel({ reconciliation, warnings, onOpenIssue }: R
                   </div>
                 </div>
               </div>
-              <ExcelTable
-                className="recon-table"
-                rowKey={(row) => row.label}
-                rows={[
-                  { label: 'Số dư đầu kỳ', printed: header.openingBalance, computed: null as number | null, ok: null as boolean | null },
-                  { label: 'Tổng ghi nợ (chi)', printed: header.totalDebit, computed: check.totalDebit, ok: check.debitMatches },
-                  { label: 'Tổng ghi có (thu)', printed: header.totalCredit, computed: check.totalCredit, ok: check.creditMatches },
-                  { label: 'Số dư cuối kỳ', printed: header.closingBalance, computed: check.computedClosing, ok: check.closingMatches },
-                ]}
-                columns={[
-                  { key: 'label', header: 'Chỉ tiêu', value: (row) => row.label },
-                  { key: 'printed', header: 'In trên sao kê', value: (row) => row.printed, render: (row) => (row.printed === null ? '—' : formatMoney(row.printed)) },
-                  { key: 'computed', header: 'Tính từ giao dịch', value: (row) => row.computed, render: (row) => (row.label === 'Số dư đầu kỳ' ? '' : row.computed === null ? '—' : formatMoney(row.computed)) },
-                  { key: 'ok', header: 'Khớp', value: (row) => (row.ok === null ? null : row.ok ? 'Khớp' : 'Lệch'), render: (row) => (row.label === 'Số dư đầu kỳ' ? null : <MatchIcon value={row.ok} />) },
-                ]}
-              />
+              <table className="recon-table">
+                <thead><tr><th className="!text-left">Chỉ tiêu</th><th>In trên sao kê</th><th>Tính từ giao dịch</th><th>Khớp</th></tr></thead>
+                <tbody>
+                  <tr><td>Số dư đầu kỳ</td><td>{money(header.openingBalance)}</td><td /><td /></tr>
+                  <tr><td>Tổng ghi nợ (chi)</td><td>{money(header.totalDebit)}</td><td>{money(check.totalDebit)}</td><td><MatchIcon value={check.debitMatches} /></td></tr>
+                  <tr><td>Tổng ghi có (thu)</td><td>{money(header.totalCredit)}</td><td>{money(check.totalCredit)}</td><td><MatchIcon value={check.creditMatches} /></td></tr>
+                  <tr><td>Số dư cuối kỳ</td><td>{money(header.closingBalance)}</td><td>{money(check.computedClosing)}</td><td><MatchIcon value={check.closingMatches} /></td></tr>
+                </tbody>
+              </table>
             </div>
           );
         })}
       </div>
 
-      {warnings.map((warning) => <div className="warning-banner mt-3" key={warning}>{warning}</div>)}
+      {warnings.map((warning, index) => <div className="warning-banner mt-3" key={index}>{warning}</div>)}
 
       {issues.length > 0 && (
         <div className="mt-5">
@@ -79,8 +77,9 @@ export function ReconciliationPanel({ reconciliation, warnings, onOpenIssue }: R
             {visible.map((issue, index) => (
               <li key={`${issue.message}-${index}`} className={issue.level === 'error' ? 'issue-error' : 'issue-warning'}>
                 <span>{issue.message}</span>
+                {issue.transactionId && <button className="source-button" onClick={() => onGoToRow(issue)} type="button">Đến dòng</button>}
                 {issue.fileIndex !== undefined && (
-                  <button className="source-button" onClick={() => onOpenIssue(issue)} type="button"><Eye size={13} /> Xem{issue.page ? ` trang ${issue.page}` : ''}</button>
+                  <button className="source-button" onClick={() => onOpenPage(issue.fileIndex!, issue.page || 1)} type="button"><Eye size={13} /> Xem{issue.page ? ` trang ${issue.page}` : ''}</button>
                 )}
               </li>
             ))}

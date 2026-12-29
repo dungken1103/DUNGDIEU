@@ -1,15 +1,18 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Bot, FileSpreadsheet, ClipboardCopy, ClipboardPaste, ChevronDown, ChevronRight, Download, FileText, FolderOpen, LayoutGrid, Pencil, Save, Trash2, Upload, X } from 'lucide-react';
-import { BrandLogo } from '../BrandLogo';
-import { AccountMenu } from '../account/AccountMenu';
+import { AlertTriangle, Bot, FileSpreadsheet, ClipboardCopy, ClipboardPaste, ChevronDown, ChevronRight, Download, FileText, FolderOpen, Pencil, RefreshCw, Save, Trash2, Upload, X } from 'lucide-react';
+import { PageHeader } from '../common/PageHeader';
 import { SearchSelect } from '../common/SearchSelect';
 import { FormRuleEditor } from './FormRuleEditor';
 import { DocPreview, DocResults, DocRuleEditor } from './DocRuleViews';
+import { ScanReview, ScanSample } from './ScanReview';
+import { PURCHASE_LIST_RULE, SCAN_BATCH, type ScanData, type ScanPage, isScanOnly, scanData, scanSpec, scanToDoc, scanToSlip } from '../../lib/stock/scanRead';
 import { type DocRule, type ExcelSample, autoFixDocRule, checkDocSample, cleanDocRule, isDocRule } from '../../lib/stock/docRule';
 import { api, downloadFile, errorMessage } from '../../lib/core/api';
 import { useAuth } from '../../lib/core/auth';
 import { confirmDialog } from '../../lib/ui/confirm';
-import { readPdfFile } from '../../lib/stock/pdfText';
+import { useLeaveGuard } from '../../lib/ui/leaveGuard';
+import { copyText } from '../../lib/ui/copyText';
+import { readPdfFile, shrinkPhoto } from '../../lib/stock/pdfText';
 import { type PickedFile, pickedFromDrop, pickedFromList } from '../../lib/stock/dropFiles';
 import { GEMINI_PROMPT, parseGeminiAnswer } from '../../lib/stock/geminiPrompt';
 import { type ExcelLayout, type FormRule, type IssueSlip, type PdfDoc, cleanRule, docLines, guessRule, hasText, orderSlips, readSlips, textForAi } from '../../lib/stock/stockIssue';
@@ -53,6 +56,10 @@ const EMPTY_RULE: FormRule = { version: 1, title: 'PHIẾU XUẤT KHO', fields: 
 const qty = (value: number | null) => (value === null ? '' : value.toLocaleString('vi-VN', { maximumFractionDigits: 4 }));
 const slipKey = (slip: IssueSlip) => `${slip.file}#${slip.page}`;
 const plain = (text: string) => text.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+/** Ảnh chụp giấy tờ đưa thẳng vào (không nằm trong PDF): coi như một trang ảnh. */
+const isPhoto = (file: File) => /\.(jpe?g|png|webp)$/i.test(file.name) && /^image\/(jpeg|png|webp)$/.test(file.type);
+/** Từ chừng này trang ảnh trở lên thì hỏi trước khi gọi AI (tốn lượt). */
+const ASK_FROM = 21;
 const isPdf = (file: File) => /\.pdf$/i.test(file.name) || file.type === 'application/pdf';
 
 /** Nhật ký một lượt AI backend trả kèm (/stock-issue/learn-doc). */
@@ -95,11 +102,11 @@ function LinesTable({ slip }: { slip: IssueSlip }) {
 
 function Warnings({ slip }: { slip: IssueSlip }) {
   if (!slip.warnings.length) return null;
-  return <>{slip.warnings.map((warning) => <div key={warning} className="flex items-start gap-1 text-xs text-amber-700"><AlertTriangle size={12} className="mt-0.5 shrink-0" /> {warning}</div>)}</>;
+  return <>{slip.warnings.map((warning, index) => <div key={index} className="flex items-start gap-1 text-xs text-amber-700"><AlertTriangle size={12} className="mt-0.5 shrink-0" /> {warning}</div>)}</>;
 }
 
-/** Thử nghiệm: phiếu xuất kho PDF (chữ, không phải ảnh scan) → Excel theo mẫu, đọc theo "mẫu đọc" riêng từng công ty. */
-export function StockIssuePage({ onHome }: { onHome: () => void }) {
+/** Thử nghiệm: phiếu PDF → Excel theo "mẫu đọc" riêng từng công ty. Trang có chữ thật đọc tại chỗ, không AI; chỉ trang là ảnh chụp mới gửi AI. */
+export function StockIssuePage({ onHome, active = true }: { onHome: () => void; /** Đang hiện trên màn hình (về trang chủ thì chỉ ẩn). */ active?: boolean }) {
   const { isStaff } = useAuth();
   const [companies, setCompanies] = useState<CompanySummary[]>([]);
   const [companyId, setCompanyId] = useState(() => { try { return localStorage.getItem(COMPANY_KEY) || ''; } catch { return ''; } });
@@ -113,6 +120,8 @@ export function StockIssuePage({ onHome }: { onHome: () => void }) {
   const [excelSample, setExcelSample] = useState<ExcelSample[] | null>(null);
   /** Trạng thái khi đang chờ AI: đang làm gì + giờ bắt đầu (để đếm giây). */
   const [aiStatus, setAiStatus] = useState<{ text: string; since: number; steps: string[] } | null>(null);
+  /** Tăng khi đổi công ty: lượt đọc file đang chạy của công ty trước tự dừng. */
+  const readTurn = useRef(0);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!aiStatus) return;
@@ -127,7 +136,15 @@ export function StockIssuePage({ onHome }: { onHome: () => void }) {
     return next;
   });
   const [sample, setSample] = useState<PdfDoc | null>(null);
+  /** Phiếu mẫu là ảnh chụp: ảnh tối đa 2 trang đầu, và giá trị AI đọc thử được trên trang đầu. */
+  const [sampleScan, setSampleScan] = useState<{ name: string; pages: number; blobs: Blob[]; url: string; read?: { fields: Record<string, string>; items: Record<string, string>[] } } | null>(null);
+  useEffect(() => { const url = sampleScan?.url; return () => { if (url) URL.revokeObjectURL(url); }; }, [sampleScan?.url]);
   const [docs, setDocs] = useState<PdfDoc[]>([]);
+  /** Các trang là ảnh chụp (AI đọc). */
+  const [scans, setScans] = useState<ScanPage[]>([]);
+  const [scanProgress, setScanProgress] = useState<{ done: number; total: number } | null>(null);
+  const scanUrls = useRef<string[]>([]);
+  const dropScans = () => { scanUrls.current.forEach((url) => URL.revokeObjectURL(url)); scanUrls.current = []; setScans([]); setScanProgress(null); };
   const [failed, setFailed] = useState<{ name: string; reason: string }[]>([]);
   const [skipped, setSkipped] = useState(0);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
@@ -148,17 +165,20 @@ export function StockIssuePage({ onHome }: { onHome: () => void }) {
   const folderInput = useRef<HTMLInputElement>(null);
 
   const loadForms = () => api.get<StoredForm[]>('/stock-issue/forms').then(({ data }) => setForms(data)).catch(() => undefined);
+  // Mở lại trang thì lấy lại danh sách: có thể vừa thêm / đổi tên công ty ở Quản trị.
   useEffect(() => {
+    if (!active) return;
     api.get<CompanySummary[]>('/companies').then(({ data }) => setCompanies(data)).catch(async (requestError) => setError(await errorMessage(requestError, 'Không tải được danh sách công ty.')));
     void loadForms();
-  }, []);
+  }, [active]);
 
   useEffect(() => {
     try { localStorage.setItem(COMPANY_KEY, companyId); } catch { /* bỏ qua */ }
-    setEditing(false); setDraft(null); setSample(null); setExcelFile(null); setExcelSample(null); setNotice(''); setError(''); setPromptText(GEMINI_PROMPT);
+    setEditing(false); setDraft(null); setSample(null); setSampleScan(null); setExcelFile(null); setExcelSample(null); setNotice(''); setError(''); setPromptText(GEMINI_PROMPT);
     setVersions(companyId ? loadVersions(companyId) : []);
-    // Phiếu đã đưa vào là của công ty trước: đổi công ty thì bỏ, không đọc nhầm bằng mẫu của công ty khác.
-    setDocs([]); setFailed([]); setSkipped(0); setProgress(null); setRemoved(new Set()); setExpanded(new Set());
+    // Phiếu đã đưa vào là của công ty trước: đổi công ty thì bỏ (kể cả lượt đang đọc dở), không đọc nhầm bằng mẫu của công ty khác.
+    readTurn.current += 1;
+    setDocs([]); dropScans(); setFailed([]); setSkipped(0); setProgress(null); setRemoved(new Set()); setExpanded(new Set());
     if (!companyId) { setForm(undefined); return; }
     let live = true;
     setForm(undefined);
@@ -208,16 +228,41 @@ export function StockIssuePage({ onHome }: { onHome: () => void }) {
     }
   };
 
+  /** Tự đoán chỉ biết cách đọc phiếu: giữ lại bố cục Excel đã lấy từ file Excel mẫu. */
+  const keepExcel = (guessed: FormRule): FormRule => (draft && !isDocRule(draft) && draft.excel ? { ...guessed, excel: draft.excel } : guessed);
+  const guessAgain = () => {
+    const guessed = sample && guessRule(sample);
+    if (!guessed) { setError('Không tự nhận ra bảng hàng của mẫu phiếu này — bấm "Nhờ AI đọc phiếu mẫu" hoặc sửa tay.'); return; }
+    setDraft(keepExcel(guessed)); setDraftSource('auto'); setError('');
+    setNotice('Đã tự đoán lại mẫu đọc từ phiếu mẫu. Xem thử bên dưới rồi bấm Lưu.');
+  };
+
   const pickSample = async (file: File | undefined) => {
     if (!file) return;
     setBusy('sample'); setError(''); setNotice('');
     try {
-      const doc = await readPdfFile(file);
-      if (!hasText(doc)) throw new Error('File này không có chữ (có thể là ảnh scan) — chỉ đọc được phiếu PDF in ra từ phần mềm.');
+      const photo = isPhoto(file) ? await shrinkPhoto(file) : null;
+      const read = photo ? null : await readPdfFile(file);
+      const blobs = photo ? [photo] : read!.scans.map((page) => page.blob);
+      if (!read || !hasText(read.doc)) {
+        if (!blobs.length) throw new Error('File này không có chữ, cũng không có ảnh nào để đọc.');
+        setSample(null);
+        setSampleScan({ name: file.name, pages: blobs.length, blobs: blobs.slice(0, 2), url: URL.createObjectURL(blobs[0]) });
+        setNotice(`"${file.name}" là ảnh chụp / scan. ${excelFile ? '' : 'Muốn Excel theo kiểu riêng thì chọn thêm Excel mẫu, rồi '}${excelFile ? 'Bấm' : 'bấm'} "Nhờ AI đọc phiếu mẫu": AI nhìn ảnh, tự lập danh sách thông tin và các cột Excel (1 lượt AI).`);
+        return;
+      }
+      const { doc } = read;
+      setSampleScan(null);
       setSample(doc);
+      // Mẫu đang sửa / dán từ Gemini / chép từ công ty khác: phiếu mẫu chỉ để xem thử, không đoán đè lên.
+      const started = !!draft && (isDocRule(draft) || draft.columns.length > 0);
+      if (started && draftSource !== 'auto') {
+        setNotice('Đang xem thử mẫu đọc hiện có trên phiếu này. Muốn tool tự đoán lại từ đầu thì bấm "Tự đoán lại".');
+        return;
+      }
       const guessed = guessRule(doc);
       if (guessed) {
-        setDraft(guessed); setDraftSource('auto');
+        setDraft(keepExcel(guessed)); setDraftSource('auto');
         setNotice('Đã tự đoán mẫu đọc từ phiếu mẫu (không tốn AI). Xem thử bên dưới: đúng thì bấm Lưu; chưa đúng thì sửa ô tương ứng hoặc bấm "Nhờ AI đọc phiếu mẫu".');
       } else {
         setDraft((current) => current || { ...EMPTY_RULE }); setDraftSource('manual');
@@ -279,7 +324,31 @@ export function StockIssuePage({ onHome }: { onHome: () => void }) {
     }
   };
 
+  /** Phiếu mẫu là ảnh: AI nhìn ảnh (và Excel mẫu nếu có) lập mẫu, đọc thử luôn trang đầu — một lượt AI. */
+  const learnScan = async () => {
+    if (!sampleScan) return;
+    setBusy('learn'); setError(''); setNotice('');
+    setAiStatus({ text: 'AI đang nhìn ảnh phiếu mẫu, lập danh sách thông tin và các cột Excel…', since: Date.now(), steps: [] });
+    const turn = readTurn.current;
+    try {
+      const body = new FormData();
+      sampleScan.blobs.forEach((blob, index) => body.append('files', blob, `mau-${index}.jpg`));
+      if (excelFile) body.append('excel', excelFile);
+      const { data } = await api.post<{ rule: unknown; sample: { fields: Record<string, string>; items: Record<string, string>[] } }>('/stock-issue/learn-scan', body);
+      if (turn !== readTurn.current) return;
+      const rule = cleanDocRule(data.rule);
+      setDraft(rule); setDraftSource('ai');
+      setSampleScan((current) => current && { ...current, read: data.sample });
+      setNotice(`AI đã lập mẫu "${rule.name}" từ ảnh (1 lượt AI): ${rule.fields.length} thông tin chung, ${rule.items?.fields.length ?? 0} cột trong bảng. Xem bên dưới, đúng thì bấm "Lưu mẫu cho công ty".`);
+    } catch (requestError) {
+      if (turn === readTurn.current) setError(await errorMessage(requestError, 'AI chưa đọc được phiếu mẫu.'));
+    } finally {
+      setBusy(''); setAiStatus(null);
+    }
+  };
+
   const askAi = async () => {
+    if (sampleScan) { await learnScan(); return; }
     if (!sample) return;
     if (excelFile) {
       if (draft && isDocRule(draft) && excelSample && !docProblems.length && !(await confirmDialog({
@@ -319,15 +388,14 @@ export function StockIssuePage({ onHome }: { onHome: () => void }) {
       }
     }
     setPromptText(text);
-    try {
-      await navigator.clipboard.writeText(text);
+    if (await copyText(text)) {
       setError('');
       setNotice(sample && excelFile
         ? `Đã chép lời nhắc (đã kèm chữ của PDF mẫu "${sample.name}", nội dung Excel mẫu "${excelFile.name}" và bảng đối chiếu, ${Math.round(text.length / 1000)} nghìn ký tự). Mở Gemini, dán lời nhắc rồi gửi — không cần đính kèm file.`
         : sample
           ? `Đã chép lời nhắc (đã kèm chữ của PDF mẫu "${sample.name}", ${Math.round(text.length / 1000)} nghìn ký tự). Mở Gemini, đính kèm FILE EXCEL MẪU, dán lời nhắc rồi gửi. Chọn Excel mẫu trên web trước khi chép thì lời nhắc kèm sẵn bảng đối chiếu, Gemini làm đúng hơn.`
           : 'Đã chép lời nhắc kiểu phiếu kho dạng bảng. Giấy tờ khác (hóa đơn, biên lai…) thì chọn PDF mẫu trước rồi chép lại để lời nhắc kèm chữ của PDF.');
-    } catch {
+    } else {
       setError('Trình duyệt không cho chép tự động — mở mục "Xem lời nhắc" rồi bôi đen chép tay.');
     }
   };
@@ -355,11 +423,11 @@ export function StockIssuePage({ onHome }: { onHome: () => void }) {
     if (!draft || !companyId) return;
     setBusy('save'); setError('');
     try {
-      const { data } = await api.put<StoredForm>(`/stock-issue/forms/${encodeURIComponent(companyId)}`, { rule: draft, sampleName: sample?.name || form?.sampleName || '', source: draftSource });
+      const { data } = await api.put<StoredForm>(`/stock-issue/forms/${encodeURIComponent(companyId)}`, { rule: draft, sampleName: sample?.name || sampleScan?.name || form?.sampleName || '', source: draftSource });
       setForm({ ...data, rule: cleanAny(data.rule) });
-      setEditing(false); setDraft(null); setSample(null); setExcelFile(null); setExcelSample(null);
+      setEditing(false); setDraft(null); setSample(null); setSampleScan(null); setExcelFile(null); setExcelSample(null);
       setVersions([]); storeVersions(companyId, []);
-      setNotice('Đã lưu mẫu đọc cho công ty. Từ giờ đưa phiếu PDF của công ty này vào là đọc ngay, không cần AI.');
+      setNotice(isScanOnly(draft) ? 'Đã lưu mẫu đọc cho công ty. Mẫu này lập từ ảnh nên phiếu đưa vào Bước 2 sẽ do AI đọc.' : 'Đã lưu mẫu đọc cho công ty. Từ giờ phiếu PDF có chữ đưa vào là đọc ngay, không cần AI; chỉ trang ảnh chụp mới nhờ AI.');
       void loadForms();
     } catch (requestError) {
       setError(await errorMessage(requestError, 'Không lưu được mẫu đọc.'));
@@ -386,47 +454,137 @@ export function StockIssuePage({ onHome }: { onHome: () => void }) {
     }
   };
 
+  /** Mẫu đang lập khác bản đã lưu: đổi công ty / bấm Thôi là mất nên hỏi trước. */
+  const unsaved = editing && !!draft && JSON.stringify(draft) !== JSON.stringify(form?.rule ?? EMPTY_RULE);
+  const editedScans = scans.some((page) => page.edited);
+  const dropEdits = async () => !editedScans || confirmDialog({ title: 'Trang ảnh đã sửa', message: 'Các ô bạn đã sửa ở trang ảnh chụp sẽ mất (và phải tốn lượt AI đọc lại). Vẫn bỏ?', confirmText: 'Bỏ', cancelText: 'Ở lại', danger: true });
+  const dropDraft = async () => !unsaved || confirmDialog({ title: 'Mẫu đọc chưa lưu', message: 'Mẫu đọc đang lập chưa bấm "Lưu mẫu cho công ty". Bỏ mẫu này?', confirmText: 'Bỏ mẫu', cancelText: 'Ở lại', danger: true });
+  const leave = async () => (await dropDraft()) && (await dropEdits());
+  useLeaveGuard(leave);
   const startEdit = () => { setDraft(form?.rule || { ...EMPTY_RULE }); setDraftSource('manual'); setEditing(true); setNotice(''); };
-  const cancelEdit = () => { setEditing(false); setDraft(null); setSample(null); setExcelFile(null); setExcelSample(null); setNotice(''); };
+  const cancelEdit = async () => { if (!(await dropDraft())) return; setEditing(false); setDraft(null); setSample(null); setSampleScan(null); setExcelFile(null); setExcelSample(null); setNotice(''); };
   const preview = useMemo(() => (sample && draft && !isDocRule(draft) ? readSlips(sample, draft) : []), [sample, draft]);
   /** Mẫu tổng quát: so lại với Excel mẫu mỗi khi sửa mẫu. */
   const docProblems = useMemo(() => (sample && draft && isDocRule(draft) && excelSample ? checkDocSample(sample, draft, excelSample) : []), [sample, draft, excelSample]);
   const sampleText = useMemo(() => (sample ? textForAi(sample) : []), [sample]);
 
   // ---------- đọc phiếu ----------
-  /** Đưa file vào (kể cả cả thư mục nhiều tầng): chỉ lấy PDF, đọc lần lượt, file nào đọc xong hiện ngay. */
+  const spec = useMemo(() => (form ? scanSpec(form.rule) : null), [form]);
+  const specKey = useMemo(() => JSON.stringify(spec), [spec]);
+  const patchScans = (ids: string[], patch: (page: ScanPage) => ScanPage) => setScans((current) => current.map((page) => (ids.includes(page.id) ? patch(page) : page)));
+
+  /** Gửi các trang ảnh cho AI, mỗi lượt SCAN_BATCH trang. Lô nào lỗi thì báo ở trang đó, đọc lại được. */
+  const readScans = async (pages: ScanPage[]) => {
+    if (!pages.length || !spec) return;
+    const turn = readTurn.current;
+    setScanProgress({ done: 0, total: pages.length });
+    for (let start = 0; start < pages.length; start += SCAN_BATCH) {
+      const batch = pages.slice(start, start + SCAN_BATCH);
+      const ids = batch.map((page) => page.id);
+      patchScans(ids, (page) => ({ ...page, status: 'reading', error: undefined }));
+      try {
+        const body = new FormData();
+        body.append('companyId', companyId);
+        body.append('spec', specKey);
+        batch.forEach((page, index) => body.append('files', page.blob, `trang-${index}.jpg`));
+        const { data } = await api.post<{ pages: { index: number; found: boolean; fields: Record<string, unknown>; items: Record<string, unknown>[]; uncertain: string[] }[] }>('/stock-issue/read-scan', body);
+        if (turn !== readTurn.current) return;
+        patchScans(ids, (page) => {
+          const read = data.pages[ids.indexOf(page.id)];
+          return read?.found
+            ? { ...page, status: 'done', data: scanData(read, spec), specKey, edited: false }
+            : { ...page, status: 'error', data: undefined, edited: false, error: 'AI không thấy loại giấy tờ này trên trang (trang bìa, trang trắng, hoặc ảnh quá mờ).' };
+        });
+      } catch (requestError) {
+        const message = await errorMessage(requestError, 'AI chưa đọc được trang này.');
+        if (turn !== readTurn.current) return;
+        patchScans(ids, (page) => ({ ...page, status: 'error', data: undefined, error: message }));
+      }
+      setScanProgress({ done: Math.min(pages.length, start + SCAN_BATCH), total: pages.length });
+    }
+    setScanProgress(null);
+  };
+  const rereadScans = async (ids: string[]) => {
+    const pages = scans.filter((page) => ids.includes(page.id));
+    if (pages.some((page) => page.edited) && !(await confirmDialog({ message: 'Đọc lại sẽ bỏ các ô bạn đã sửa ở trang này. Vẫn đọc lại?', confirmText: 'Đọc lại' }))) return;
+    await readScans(pages);
+  };
+
+  /** Đưa file vào (kể cả cả thư mục nhiều tầng): lấy PDF và ảnh chụp, đọc lần lượt, file nào đọc xong hiện ngay. */
   const addFiles = async (picked: PickedFile[]) => {
-    const pdfItems = picked.filter((item) => isPdf(item.file));
+    const pdfItems = picked.filter((item) => isPdf(item.file) || isPhoto(item.file));
     const pdfs = pdfItems
-      .filter((item) => !docs.some((doc) => doc.name === item.file.name && (doc.folder || '') === item.folder))
+      .filter((item) => ![...docs, ...scans.map((page) => ({ name: page.file, folder: page.folder }))].some((doc) => doc.name === item.file.name && (doc.folder || '') === item.folder))
       .sort((a, b) => `${a.folder}/${a.file.name}`.localeCompare(`${b.folder}/${b.file.name}`, 'vi', { numeric: true }));
     setSkipped((count) => count + picked.length - pdfItems.length);
-    if (!pdfs.length) return;
+    if (!pdfs.length) {
+      if (picked.length) setNotice(pdfItems.length ? 'Các file này đã có trong danh sách.' : 'Không thấy file PDF hay ảnh nào trong các file vừa đưa vào.');
+      return;
+    }
+    const turn = readTurn.current;
     setError(''); setNotice('');
     setProgress({ done: 0, total: pdfs.length });
+    const found: ScanPage[] = [];
+    let photos = 0;
+    const addScan = (file: File, folder: string, page: number, blob: Blob) => {
+      const url = URL.createObjectURL(blob);
+      scanUrls.current.push(url);
+      const scan: ScanPage = { id: `${folder}/${file.name}#${page}`, file: file.name, folder, page, blob, url, status: 'wait' };
+      found.push(scan);
+      setScans((current) => [...current, scan]);
+    };
     for (const [index, { file, folder }] of pdfs.entries()) {
       const where = folder ? `${folder}/${file.name}` : file.name;
       try {
-        const doc = await readPdfFile(file);
+        if (isPhoto(file)) {
+          const blob = await shrinkPhoto(file);
+          if (turn !== readTurn.current) return;
+          photos += 1;
+          addScan(file, folder, 1, blob);
+          setProgress({ done: index + 1, total: pdfs.length });
+          continue;
+        }
+        const { doc, scans: scanPages } = await readPdfFile(file, isScanOnly(form?.rule));
+        if (turn !== readTurn.current) return;
         if (folder) doc.folder = folder;
+        scanPages.forEach((page) => addScan(file, folder, page.page, page.blob));
         if (hasText(doc)) setDocs((current) => [...current, doc]);
-        else setFailed((current) => [...current, { name: where, reason: 'không có chữ (ảnh scan)' }]);
+        else if (!scanPages.length) setFailed((current) => [...current, { name: where, reason: 'không có chữ, cũng không có ảnh' }]);
       } catch (readError) {
+        if (turn !== readTurn.current) return;
         setFailed((current) => [...current, { name: where, reason: readError instanceof Error ? readError.message : 'không mở được' }]);
       }
       setProgress({ done: index + 1, total: pdfs.length });
     }
+    if (!found.length) return;
+    // Đọc ít trang thì chạy luôn; nhiều trang, hoặc có ảnh rời (dễ lẫn ảnh không liên quan) thì hỏi trước vì tốn lượt AI.
+    if ((found.length >= ASK_FROM || photos > 0) && !(await confirmDialog({
+      message: `Có ${found.length} trang là ảnh chụp${photos ? ` (gồm ${photos} file ảnh rời)` : ''}, cần AI nhìn ảnh để đọc: khoảng ${Math.ceil(found.length / SCAN_BATCH)} lượt AI. Đọc luôn?`,
+      confirmText: 'Đọc bằng AI', cancelText: 'Để sau',
+    }))) return;
+    if (turn !== readTurn.current) return;
+    await readScans(found);
   };
-  const clearFiles = () => { setDocs([]); setFailed([]); setSkipped(0); setProgress(null); setRemoved(new Set()); setExpanded(new Set()); };
+  const clearFiles = async () => {
+    if (!(await dropEdits())) return;
+    readTurn.current += 1;
+    dropScans();
+    setDocs([]); setFailed([]); setSkipped(0); setProgress(null); setRemoved(new Set()); setExpanded(new Set());
+  };
 
   const formRule = form && !isDocRule(form.rule) ? form.rule : null;
   const docRule = form && isDocRule(form.rule) ? form.rule : null;
-  const result = useMemo(() => (formRule ? orderSlips(docs.flatMap((doc) => readSlips(doc, formRule))) : { slips: [], duplicates: [] }), [docs, formRule]);
+  /** Trang ảnh đã đọc xong bằng đúng mẫu hiện tại. */
+  const readyScans = useMemo(() => scans.filter((page) => page.status === 'done' && page.data && page.specKey === specKey), [scans, specKey]);
+  const scanDocs = useMemo(() => (docRule && spec ? readyScans.map((page) => scanToDoc(page, docRule, spec)) : []), [readyScans, docRule, spec]);
+  const result = useMemo(() => (formRule && spec ? orderSlips([...docs.flatMap((doc) => readSlips(doc, formRule)), ...readyScans.map((page) => scanToSlip(page, formRule, spec))]) : { slips: [], duplicates: [] }), [docs, formRule, readyScans, spec]);
   const slips = result.slips.filter((slip) => !removed.has(slipKey(slip)));
   const warned = slips.filter((slip) => slip.warnings.length);
   const shown = view === 'warn' ? warned : slips;
   const lineCount = slips.reduce((sum, slip) => sum + slip.lines.length, 0);
-  const reading = !!progress && progress.done < progress.total;
+  const fileReading = !!progress && progress.done < progress.total;
+  const reading = fileReading || !!scanProgress;
+  const sourceCount = new Set([...docs.map((doc) => `${doc.folder || ''}/${doc.name}`), ...scans.map((page) => `${page.folder}/${page.file}`)]).size;
 
   const exportExcel = async () => {
     if (!slips.length) return;
@@ -449,26 +607,15 @@ export function StockIssuePage({ onHome }: { onHome: () => void }) {
 
   return (
     <main className="min-h-screen pb-12">
-      <header className="app-header">
-        <div className="page-wide flex items-center justify-between gap-4 py-2.5">
-          <div className="flex items-center gap-3">
-            <div className="brand-mark"><BrandLogo /></div>
-            <div className="font-bold tracking-tight text-slate-900">Dịch vụ kế toán <span className="font-normal text-slate-400">· Phiếu xuất kho PDF → Excel (thử nghiệm)</span></div>
-          </div>
-          <div className="flex items-center gap-2">
-            <button className="button button-ghost" onClick={onHome} type="button"><LayoutGrid size={15} /> Trang chủ</button>
-            <AccountMenu />
-          </div>
-        </div>
-      </header>
+      <PageHeader title="Phiếu xuất kho PDF → Excel (thử nghiệm)" onHome={onHome} />
 
       <div className="page-wide space-y-5 pt-6">
         <section className="card">
           <p className="eyebrow">BƯỚC 1 · CÔNG TY</p>
-          <h2>Chọn công ty có phiếu xuất kho</h2>
+          <h2 className="mt-1 text-lg font-bold text-slate-900">Chọn công ty có phiếu xuất kho</h2>
           <p className="muted mt-1 text-sm">Mỗi công ty (mỗi phần mềm in phiếu) có mẫu phiếu khác nhau: lập <b>mẫu đọc</b> một lần từ 1 phiếu PDF mẫu, các lần sau tool tự đọc theo mẫu đó, không tốn lượt AI.</p>
           <div className="mt-3 flex flex-wrap items-center gap-3">
-            <SearchSelect className="w-full sm:w-[28rem]" options={companies.map((item) => ({ value: item.id, label: item.name, hint: item.taxCode }))} value={companyId} onChange={setCompanyId} placeholder="— Gõ để tìm công ty —" />
+            <SearchSelect className="w-full sm:w-[28rem]" options={companies.map((item) => ({ value: item.id, label: item.name, hint: item.taxCode }))} value={companyId} disabled={!!busy} onChange={(id) => void leave().then((ok) => { if (ok) setCompanyId(id); })} placeholder="— Gõ để tìm công ty —" />
             {companyId && form === undefined && <span className="flex items-center gap-1 text-sm text-slate-500"><span className="spinner spinner-dark" /> Đang tải mẫu đọc…</span>}
           </div>
           {form && !editing && (
@@ -496,24 +643,29 @@ export function StockIssuePage({ onHome }: { onHome: () => void }) {
         {companyId && editing && isStaff && (
           <section className="card">
             <p className="eyebrow">LẬP MẪU ĐỌC · MỘT LẦN CHO {company?.name ? company.name.toUpperCase() : 'CÔNG TY NÀY'}</p>
-            <h2>Đưa 1 phiếu xuất kho PDF mẫu</h2>
+            <h2 className="mt-1 text-lg font-bold text-slate-900">Đưa 1 phiếu mẫu (PDF hoặc ảnh chụp)</h2>
             <p className="muted mt-1 text-sm">
               Tool tự đoán nhãn và cột của mẫu phiếu (không tốn AI). Công ty muốn file Excel kiểu riêng thì bấm <b>Chọn Excel mẫu</b> (file tổng hợp công ty gửi) để lấy đúng các cột. Đoán chưa đúng thì bấm <b>Nhờ AI đọc phiếu mẫu</b> (1 lượt AI, chỉ gửi phần chữ của phiếu, không gửi file),
-              hoặc sửa tay các ô bên dưới — phần <b>Xem thử</b> đọc lại ngay. Đúng rồi thì bấm <b>Lưu mẫu</b>.
+              hoặc sửa tay các ô bên dưới — phần <b>Xem thử</b> đọc lại ngay. Đúng rồi thì bấm <b>Lưu mẫu</b>. Phiếu mẫu là <b>ảnh chụp / viết tay</b> thì AI nhìn ảnh để lập mẫu.
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <button className="button button-secondary" type="button" disabled={!!busy} onClick={() => sampleInput.current?.click()}>
-                {busy === 'sample' ? <span className="spinner spinner-dark" /> : <FileText size={15} />} {sample ? 'Đổi phiếu mẫu' : 'Chọn phiếu mẫu (PDF)'}
+                {busy === 'sample' ? <span className="spinner spinner-dark" /> : <FileText size={15} />} {sample || sampleScan ? 'Đổi phiếu mẫu' : 'Chọn phiếu mẫu (PDF / ảnh)'}
               </button>
-              <input ref={sampleInput} type="file" hidden accept=".pdf,application/pdf" onChange={(event) => { void pickSample(event.target.files?.[0]); event.target.value = ''; }} />
+              <input ref={sampleInput} type="file" hidden accept=".pdf,application/pdf,.jpg,.jpeg,.png,.webp" onChange={(event) => { void pickSample(event.target.files?.[0]); event.target.value = ''; }} />
               <button className="button button-secondary" type="button" disabled={!!busy} onClick={() => excelInput.current?.click()} title="File Excel tổng hợp công ty muốn nhận: tool lấy tên sheet, tiêu đề và thứ tự cột, độ rộng cột">
                 {busy === 'excel' ? <span className="spinner spinner-dark" /> : <FileSpreadsheet size={15} />} {excelFile ? 'Đổi Excel mẫu' : 'Chọn Excel mẫu'}
               </button>
               <input ref={excelInput} type="file" hidden accept=".xlsx,.xls" onChange={(event) => { void pickExcel(event.target.files?.[0]); event.target.value = ''; }} />
-              {(sample || excelFile) && <span className="text-sm text-slate-600">{[sample && `${sample.name} · ${sample.pages.length} trang`, excelFile?.name].filter(Boolean).join(' + ')}</span>}
-              <button className={`button ${excelFile && sample ? 'button-primary' : 'button-secondary'}`} type="button" disabled={!sample || !!busy} onClick={() => void askAi()}
-                title={excelFile ? 'Gửi chữ của PDF mẫu + file Excel mẫu cho AI: AI tự lập cách đọc và bố cục Excel, web so kết quả với Excel mẫu (1–2 lượt AI)' : 'Gửi phần chữ của phiếu mẫu cho AI để lập mẫu đọc (1 lượt gọi AI)'}>
+              {(sample || sampleScan || excelFile) && <span className="text-sm text-slate-600">{[sample && `${sample.name} · ${sample.pages.length} trang`, sampleScan && `${sampleScan.name} · ${sampleScan.pages} trang ảnh`, excelFile?.name].filter(Boolean).join(' + ')}</span>}
+              <button className={`button ${sampleScan || (excelFile && sample) ? 'button-primary' : 'button-secondary'}`} type="button" disabled={(!sample && !sampleScan) || !!busy} onClick={() => void askAi()}
+                title={sampleScan ? 'Gửi ảnh phiếu mẫu (và Excel mẫu nếu có) cho AI để lập mẫu đọc (1 lượt AI)' : excelFile ? 'Gửi chữ của PDF mẫu + file Excel mẫu cho AI: AI tự lập cách đọc và bố cục Excel, web so kết quả với Excel mẫu (1–2 lượt AI)' : 'Gửi phần chữ của phiếu mẫu cho AI để lập mẫu đọc (1 lượt gọi AI)'}>
                 {busy === 'learn' ? <span className="spinner spinner-dark" /> : <Bot size={15} />} {excelFile ? 'Nhờ AI đọc PDF mẫu + Excel mẫu' : 'Nhờ AI đọc phiếu mẫu'}
+              </button>
+              {sample && draft && !isDocRule(draft) && draftSource !== 'auto' && <button className="button button-ghost" type="button" disabled={!!busy} onClick={guessAgain}><RefreshCw size={15} /> Tự đoán lại</button>}
+              <button className="button button-secondary" type="button" disabled={!!busy} title="Bảng kê thu mua hàng hóa, dịch vụ không có hóa đơn: đủ các cột của mẫu, không cần phiếu mẫu, không tốn AI"
+                onClick={() => { setDraft(cleanDocRule(PURCHASE_LIST_RULE)); setSampleScan(null); setDraftSource('manual'); setError(''); setNotice('Đã lấy mẫu có sẵn "Bảng kê thu mua 02/TNDN". Bấm "Lưu mẫu cho công ty", rồi đưa bảng kê (kể cả ảnh chụp viết tay) vào Bước 2.'); }}>
+                <FileText size={15} /> Dùng mẫu có sẵn 02/TNDN
               </button>
               {copyChoices.length > 0 && (
                 <select className="text-input" value="" disabled={!!busy} onChange={(event) => {
@@ -525,7 +677,7 @@ export function StockIssuePage({ onHome }: { onHome: () => void }) {
                 </select>
               )}
               <span className="ml-auto flex gap-2">
-                {form && <button className="button button-ghost" type="button" onClick={cancelEdit} disabled={!!busy}><X size={15} /> Thôi</button>}
+                {form && <button className="button button-ghost" type="button" onClick={() => void cancelEdit()} disabled={!!busy}><X size={15} /> Thôi</button>}
                 <button className="button button-primary" type="button" onClick={() => void save()} disabled={!draft || !!busy}>
                   {busy === 'save' ? <span className="spinner" /> : <Save size={15} />} Lưu mẫu cho công ty
                 </button>
@@ -534,7 +686,7 @@ export function StockIssuePage({ onHome }: { onHome: () => void }) {
 
             {aiStatus && (
               <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900" role="status">
-                {aiStatus.steps.map((step) => <div key={step} className="text-blue-700">✓ {step}</div>)}
+                {aiStatus.steps.map((step, index) => <div key={index} className="text-blue-700">✓ {step}</div>)}
                 <div className="flex items-center gap-2">
                   <span className="spinner spinner-dark" /> {aiStatus.text} <b>{Math.max(0, Math.round((now - aiStatus.since) / 1000))} giây</b>
                 </div>
@@ -580,6 +732,12 @@ export function StockIssuePage({ onHome }: { onHome: () => void }) {
               <button className="button button-primary mt-2" type="button" disabled={!geminiAnswer.trim() || !!busy} onClick={useGeminiAnswer}><ClipboardPaste size={15} /> Dùng định dạng này</button>
             </details>
 
+            {sampleScan && (
+              <div className="mt-4 overflow-auto rounded-lg border border-slate-200 bg-slate-100" style={{ maxHeight: 360 }}>
+                <img src={sampleScan.url} alt="Ảnh phiếu mẫu" className="mx-auto max-w-full" style={{ maxHeight: 340 }} />
+              </div>
+            )}
+
             {draft && isDocRule(draft) && (
               <div className="mt-5 grid gap-5 xl:grid-cols-2">
                 <div>
@@ -588,7 +746,7 @@ export function StockIssuePage({ onHome }: { onHome: () => void }) {
                 </div>
                 <div>
                   <div className="mb-2 text-sm font-bold text-slate-800">Xem thử trên PDF mẫu</div>
-                  <DocPreview doc={sample} rule={draft} problems={docProblems} />
+                  {sampleScan ? <ScanSample rule={draft} read={sampleScan.read} /> : <DocPreview doc={sample} rule={draft} problems={docProblems} />}
                 </div>
               </div>
             )}
@@ -630,50 +788,56 @@ export function StockIssuePage({ onHome }: { onHome: () => void }) {
         {form && !editing && (
           <section className="card">
             <p className="eyebrow">BƯỚC 2 · PHIẾU XUẤT KHO PDF</p>
-            <h2>Đưa các file PDF của {company?.name || 'công ty'}</h2>
-            <p className="muted mt-1 text-sm">Kéo cả thư mục tháng vào (mỗi file một hay nhiều phiếu đều được). File đọc ngay trên máy này, <b>không gửi lên máy chủ</b>, không dùng AI.</p>
+            <h2 className="mt-1 text-lg font-bold text-slate-900">Đưa các file PDF / ảnh chụp của {company?.name || 'công ty'}</h2>
+            <p className="muted mt-1 text-sm">Kéo cả thư mục tháng vào (mỗi file một hay nhiều phiếu đều được). PDF in từ phần mềm đọc ngay trên máy này, <b>không dùng AI</b>. Web tự nhận ra trang nào là <b>ảnh chụp / scan / viết tay</b> và chỉ gửi những trang đó cho AI đọc ({SCAN_BATCH} trang một lượt).</p>
             <div
               className={`mt-4 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed p-6 text-center ${dragging ? 'border-teal-500 bg-teal-50' : 'border-slate-300'}`}
               onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
               onDragLeave={() => setDragging(false)}
-              onDrop={(event) => { event.preventDefault(); setDragging(false); void pickedFromDrop(event.dataTransfer).then(addFiles); }}
+              onDrop={(event) => { event.preventDefault(); setDragging(false); if (!reading) void pickedFromDrop(event.dataTransfer).then(addFiles); }}
             >
               <Upload size={26} className="text-slate-400" />
-              <div className="text-sm text-slate-600">Kéo thả file PDF <b>hoặc cả thư mục</b> (vd "Tháng 1", có thư mục con bên trong) vào đây — tool tự tìm mọi file PDF, bỏ qua file khác. Hoặc</div>
+              <div className="text-sm text-slate-600">Kéo thả file PDF, ảnh JPG / PNG <b>hoặc cả thư mục</b> (vd "Tháng 1", có thư mục con bên trong) vào đây — tool tự tìm, bỏ qua file khác. Hoặc</div>
               <div className="flex flex-wrap justify-center gap-2">
                 <button className="button button-ghost" onClick={() => fileInput.current?.click()} disabled={reading} type="button"><Upload size={14} /> Chọn tệp</button>
                 <button className="button button-ghost" onClick={() => folderInput.current?.click()} disabled={reading} type="button"><FolderOpen size={14} /> Chọn thư mục</button>
               </div>
-              <input ref={fileInput} type="file" multiple hidden accept=".pdf,application/pdf" onChange={(event) => { void addFiles(pickedFromList(event.target.files)); event.target.value = ''; }} />
+              <input ref={fileInput} type="file" multiple hidden accept=".pdf,application/pdf,.jpg,.jpeg,.png,.webp" onChange={(event) => { void addFiles(pickedFromList(event.target.files)); event.target.value = ''; }} />
               <input ref={folderInput} type="file" multiple hidden {...{ webkitdirectory: '' }} onChange={(event) => { void addFiles(pickedFromList(event.target.files)); event.target.value = ''; }} />
             </div>
             {progress && (
               <div className="mt-3">
                 <div className="progress-track"><div className="progress-bar" style={{ width: `${(progress.done / Math.max(progress.total, 1)) * 100}%` }} /></div>
-                <div className="muted mt-1 text-xs">{reading ? `Đang đọc ${progress.done} / ${progress.total} file…` : `Đã đọc ${progress.total} file.`}</div>
+                <div className="muted mt-1 text-xs">{fileReading ? `Đang đọc ${progress.done} / ${progress.total} file…` : `Đã đọc ${progress.total} file.`}</div>
               </div>
             )}
             {(skipped > 0 || failed.length > 0) && (
               <div className="mt-3 space-y-1 text-xs text-amber-700">
-                {skipped > 0 && <div>Bỏ qua {skipped} tệp không phải PDF.</div>}
+                {skipped > 0 && <div>Bỏ qua {skipped} tệp không phải PDF / ảnh.</div>}
                 {failed.length > 0 && <div title={failed.map((item) => `${item.name}: ${item.reason}`).join('\n')}>{failed.length} file không đọc được: {failed.slice(0, 5).map((item) => `${item.name} (${item.reason})`).join(', ')}{failed.length > 5 ? '…' : ''}</div>}
               </div>
             )}
           </section>
         )}
 
-        {docRule && !editing && docs.length > 0 && (
-          <DocResults docs={docs} rule={docRule} companyName={company?.name || ''} onClear={clearFiles} reading={reading} onGroupBy={isStaff ? saveGroupBy : undefined} />
+        {form && spec && !editing && scans.length > 0 && (
+          <ScanReview pages={scans} spec={spec} specKey={specKey} reading={scanProgress} onRead={(ids) => void rereadScans(ids)}
+            onChange={(id, data: ScanData) => patchScans([id], (page) => ({ ...page, data, edited: true }))}
+            onRemove={(id) => setScans((current) => current.filter((page) => page.id !== id))} />
         )}
 
-        {formRule && !editing && docs.length > 0 && (
+        {docRule && !editing && (docs.length > 0 || scanDocs.length > 0) && (
+          <DocResults docs={docs} scans={scanDocs} fileCount={sourceCount} rule={docRule} companyName={company?.name || ''} onClear={() => void clearFiles()} reading={reading} onGroupBy={isStaff ? saveGroupBy : undefined} />
+        )}
+
+        {formRule && !editing && (docs.length > 0 || readyScans.length > 0) && (
           <section className="card">
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
                 <p className="eyebrow">BƯỚC 3 · KIỂM TRA VÀ XUẤT EXCEL</p>
-                <h2>{slips.length} phiếu · {lineCount.toLocaleString('vi-VN')} dòng hàng</h2>
+                <h2 className="mt-1 text-lg font-bold text-slate-900">{slips.length} phiếu · {lineCount.toLocaleString('vi-VN')} dòng hàng</h2>
                 <p className="muted mt-1 text-sm">
-                  Từ {docs.length} file.{result.duplicates.length > 0 && <b className="text-amber-700"> Bỏ {result.duplicates.length} phiếu in trùng số ({[...new Set(result.duplicates.map((item) => item.slip.soPhieu))].slice(0, 5).join(', ')}).</b>}
+                  Từ {sourceCount} file.{result.duplicates.length > 0 && <b className="text-amber-700"> Bỏ {result.duplicates.length} phiếu in trùng số ({[...new Set(result.duplicates.map((item) => item.slip.soPhieu))].slice(0, 5).join(', ')}).</b>}
                   {warned.length > 0 ? <b className="text-amber-700"> {warned.length} phiếu cần xem lại.</b> : ' Mọi phiếu đọc khớp dòng cộng in trên phiếu.'}
                 </p>
               </div>
@@ -681,7 +845,7 @@ export function StockIssuePage({ onHome }: { onHome: () => void }) {
                 <label className="flex items-center gap-1.5 text-sm text-slate-700" title="Như file mẫu: mỗi phiếu một sheet trình bày như phiếu in, cuối file là sheet tổng hợp">
                   <input type="checkbox" checked={perSlipSheets} onChange={(event) => setPerSlipSheets(event.target.checked)} /> Kèm mỗi phiếu một sheet
                 </label>
-                <button className="button button-ghost" type="button" onClick={clearFiles} disabled={reading}><Trash2 size={14} /> Xóa hết file</button>
+                <button className="button button-ghost" type="button" onClick={() => void clearFiles()} disabled={reading}><Trash2 size={14} /> Xóa hết file</button>
                 <button className="button button-primary" type="button" onClick={() => void exportExcel()} disabled={!slips.length || reading || busy === 'export'}>
                   {busy === 'export' ? <span className="spinner" /> : <Download size={15} />} Tải Excel
                 </button>
@@ -726,7 +890,7 @@ export function StockIssuePage({ onHome }: { onHome: () => void }) {
             {removed.size > 0 && (
               <p className="mt-2 text-xs text-slate-500">Đã bỏ {removed.size} phiếu khỏi file xuất. <button className="underline" type="button" onClick={() => setRemoved(new Set())}>Lấy lại</button></p>
             )}
-            <p className="muted mt-2 text-xs">Excel theo mẫu "Phieu_Xuat_Kho": mỗi phiếu một sheet (tùy chọn) + sheet Tong_hop_xuat_kho (STT, số phiếu, ngày, mã KH, khách hàng, mã hiệu, tên hàng, ĐVT, đơn giá, số lượng, thành tiền). Tải lại trang là phải đưa file lại.</p>
+            <p className="muted mt-2 text-xs">Excel theo mẫu "Phieu_Xuat_Kho": mỗi phiếu một sheet (tùy chọn) + sheet Tong_hop_xuat_kho (STT, số phiếu, ngày, mã KH, khách hàng, mã hiệu, tên hàng, ĐVT, đơn giá, số lượng, thành tiền). Tải lại trang là phải đưa file lại (về Trang chủ thì vẫn giữ).</p>
           </section>
         )}
       </div>

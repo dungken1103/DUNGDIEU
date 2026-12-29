@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronRight, Download, Trash2, X } from 'lucide-react';
 import { downloadFile, errorMessage } from '../../lib/core/api';
 import { confirmDialog } from '../../lib/ui/confirm';
+import { copyText } from '../../lib/ui/copyText';
 import { type DocGroup, type DocResult, type DocRule, buildDocSheets, cleanDocRule, groupDocs, orderDocs, readDoc, showCell } from '../../lib/stock/docRule';
 import type { PdfDoc } from '../../lib/stock/stockIssue';
 import { SheetTable } from '../common/SheetTable';
@@ -12,7 +13,7 @@ const plain = (text: string) => text.normalize('NFD').replace(/[̀-ͯ]/g, '').re
 
 function WarningList({ warnings }: { warnings: string[] }) {
   if (!warnings.length) return null;
-  return <>{warnings.map((warning) => <div key={warning} className="flex items-start gap-1 text-xs text-amber-700"><AlertTriangle size={12} className="mt-0.5 shrink-0" /> {warning}</div>)}</>;
+  return <>{warnings.map((warning, index) => <div key={index} className="flex items-start gap-1 text-xs text-amber-700"><AlertTriangle size={12} className="mt-0.5 shrink-0" /> {warning}</div>)}</>;
 }
 
 /** Tóm tắt + sửa JSON của mẫu tổng quát (người rành có thể sửa regex / cột trực tiếp). */
@@ -77,6 +78,8 @@ function SheetPreview({ sheet, limit = 30 }: { sheet: ReturnType<typeof buildDoc
 /** Xem thử mẫu tổng quát trên PDF mẫu + các chỗ lệch so với Excel mẫu. */
 export function DocPreview({ doc, rule, problems }: { doc: PdfDoc | null; rule: DocRule; problems: string[] }) {
   const result = useMemo(() => (doc ? readDoc(doc, rule) : null), [doc, rule]);
+  const [copied, setCopied] = useState('');
+  useEffect(() => setCopied(''), [problems]);
   const sheets = useMemo(() => (result && !result.skipped ? buildDocSheets([result], rule) : []), [result, rule]);
   if (!doc || !result) return <p className="muted text-sm">Chọn 1 PDF mẫu để xem thử mẫu đọc.</p>;
   return (
@@ -84,11 +87,12 @@ export function DocPreview({ doc, rule, problems }: { doc: PdfDoc | null; rule: 
       {problems.length > 0 ? (
         <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
           <div className="mb-1 font-semibold">Còn {problems.length} chỗ chưa khớp Excel mẫu (xem lại trước khi lưu; khác do người gõ tay Excel thì bỏ qua được):</div>
-          <ul className="list-disc space-y-0.5 pl-4">{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>
+          <ul className="list-disc space-y-0.5 pl-4">{problems.map((problem, index) => <li key={index}>{problem}</li>)}</ul>
           <button className="button button-ghost mt-2 text-xs" type="button" title="Dùng khi lập mẫu bằng Gemini của bạn: dán vào cùng cuộc trò chuyện để Gemini sửa"
-            onClick={() => void navigator.clipboard.writeText(`Chạy thử mẫu đọc bạn vừa trả trên chính PDF mẫu bị các lỗi sau. Hãy sửa và trả lại TOÀN BỘ khối JSON mẫu đọc (không giải thích):\n- ${problems.join('\n- ')}\n\nMẫu hiện tại:\n${JSON.stringify(rule)}`).catch(() => undefined)}>
+            onClick={() => void copyText(`Chạy thử mẫu đọc bạn vừa trả trên chính PDF mẫu bị các lỗi sau. Hãy sửa và trả lại TOÀN BỘ khối JSON mẫu đọc (không giải thích):\n- ${problems.join('\n- ')}\n\nMẫu hiện tại:\n${JSON.stringify(rule)}`).then((ok) => setCopied(ok ? 'Đã chép, dán vào Gemini.' : 'Trình duyệt không cho chép, hãy bôi đen danh sách trên rồi chép tay.'))}>
             Chép danh sách lệch cho Gemini sửa
           </button>
+          {copied && <span className="ml-2">{copied}</span>}
         </div>
       ) : (
         <div className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-800">Kết quả đọc PDF mẫu khớp Excel mẫu.</div>
@@ -109,8 +113,10 @@ export function DocPreview({ doc, rule, problems }: { doc: PdfDoc | null; rule: 
 export const docId = (item: { folder?: string; file?: string; name?: string }) => `${item.folder || ''}/${item.file ?? item.name ?? ''}`;
 
 /** Bước 3 cho mẫu tổng quát: danh sách file (chia nhóm), cảnh báo, xem trước sheet, tải Excel (nhiều nhóm → .zip). */
-export function DocResults({ docs, rule, companyName, onClear, reading, onGroupBy }: {
-  docs: PdfDoc[]; rule: DocRule; companyName: string; onClear: () => void; reading: boolean;
+export function DocResults({ docs, scans, fileCount, rule, companyName, onClear, reading, onGroupBy }: {
+  docs: PdfDoc[];
+  /** Kết quả các trang ảnh chụp AI đã đọc. */
+  scans: DocResult[]; fileCount: number; rule: DocRule; companyName: string; onClear: () => void; reading: boolean;
   /** Lưu lựa chọn "Tách Excel theo" vào mẫu của công ty (chỉ quản lý); không có thì chỉ đổi tạm. */
   onGroupBy?: (groupBy: string) => Promise<void>;
 }) {
@@ -127,11 +133,11 @@ export function DocResults({ docs, rule, companyName, onClear, reading, onGroupB
   useEffect(() => { setGroupBy(rule.groupBy || 'folder'); }, [rule.groupBy]);
   /** Kết quả đọc từng file (file đọc dần vào thì không đọc lại các file trước). */
   const cache = useMemo(() => new WeakMap<PdfDoc, DocResult>(), [ruleKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const ordered = useMemo(() => orderDocs(docs.map((doc) => {
+  const ordered = useMemo(() => orderDocs([...docs.map((doc) => {
     let result = cache.get(doc);
     if (!result) { result = readDoc(doc, rule); cache.set(doc, result); }
     return result;
-  }), rule), [docs, rule, cache]);
+  }), ...scans], rule), [docs, scans, rule, cache]);
   const allResults = useMemo(() => ordered.results.filter((result) => !removed.has(docId(result))), [ordered, removed]);
   const groups = useMemo(() => groupDocs(allResults, { groupBy }), [allResults, groupBy]);
   const skippedGroups = useMemo(() => groupDocs(ordered.skipped, { groupBy }), [ordered, groupBy]);
@@ -192,9 +198,9 @@ export function DocResults({ docs, rule, companyName, onClear, reading, onGroupB
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="eyebrow">BƯỚC 3 · KIỂM TRA VÀ XUẤT EXCEL</p>
-          <h2>{allResults.length} file{split ? ` · ${groups.length} file Excel` : ''}{reading ? ' · đang đọc tiếp…' : ''}</h2>
+          <h2 className="mt-1 text-lg font-bold text-slate-900">{allResults.length} {scans.length ? 'giấy tờ' : 'file'}{split ? ` · ${groups.length} file Excel` : ''}{reading ? ' · đang đọc tiếp…' : ''}</h2>
           <p className="muted mt-1 text-sm">
-            Từ {docs.length} file PDF.
+            Từ {fileCount} file{scans.length ? `, trong đó ${scans.length} trang ảnh AI đọc` : ' PDF'}.
             {ordered.skipped.length > 0 && <b className="text-slate-600"> Bỏ qua {ordered.skipped.length} file ({[...new Set(ordered.skipped.map((item) => item.skipped))].join(', ')}).</b>}
             {ordered.duplicates.length > 0 && <b className="text-amber-700"> Bỏ {ordered.duplicates.length} file trùng.</b>}
             {allResults.some((result) => result.warnings.length) ? <b className="text-amber-700"> {allResults.filter((result) => result.warnings.length).length} file cần xem lại.</b> : ' Mọi file đọc đủ thông tin.'}

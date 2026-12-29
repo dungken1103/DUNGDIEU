@@ -25,6 +25,8 @@ interface UploadZoneProps {
   actionLabel: string;
   loadingLabel: string;
   progress?: ReactNode;
+  /** Tệp gốc có được lưu trên máy chủ không (mặc định: chỉ đọc rồi bỏ). */
+  storageNote?: string;
 }
 
 const MIME_BY_EXTENSION: Record<string, string> = {
@@ -93,7 +95,11 @@ export function UploadZone({
   actionLabel,
   loadingLabel,
   progress,
+  storageNote = 'Tệp chỉ dùng để đọc, không lưu trên máy chủ.',
 }: UploadZoneProps) {
+  // Thả cả thư mục phải đọc một lúc: lúc xong lấy danh sách tệp mới nhất, không ghi đè tệp vừa thêm / xóa.
+  const latest = useRef(files);
+  latest.current = files;
   const inputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -101,6 +107,7 @@ export function UploadZone({
   const [notice, setNotice] = useState('');
 
   const addFiles = (picked: PickedFile[]) => {
+    const files = latest.current;
     const fromFolder = picked.some((item) => item.path?.includes('/'));
     const candidates = picked.filter((item) => !isJunkFile(item.file.name));
     const valid = candidates.filter((item) => isAccepted(item.file));
@@ -172,6 +179,12 @@ export function UploadZone({
     onFilesChange(next);
   };
 
+  const clearFiles = () => {
+    files.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+    setNotice('');
+    onFilesChange([]);
+  };
+
   const removeFile = (index: number) => {
     URL.revokeObjectURL(files[index].previewUrl);
     onFilesChange(files.filter((_, fileIndex) => fileIndex !== index));
@@ -185,7 +198,10 @@ export function UploadZone({
           <h2>{title}</h2>
           <p className="muted mt-1">{hint}</p>
         </div>
-        <span className="count-badge">{files.length}/{maxFiles} tệp</span>
+        <span className="flex flex-none items-center gap-2">
+          {files.length > 1 && <button className="link-button" disabled={loading} onClick={clearFiles} type="button">Bỏ hết tệp</button>}
+          <span className="count-badge">{files.length}/{maxFiles} tệp</span>
+        </span>
       </div>
 
       <div
@@ -292,8 +308,8 @@ export function UploadZone({
       {progress}
 
       <div className="mt-5 flex items-center justify-between gap-3">
-        <p className="muted flex items-center gap-2 text-xs"><FileImage size={15} /> Tệp được xử lý trong bộ nhớ, không lưu vào máy chủ.</p>
-        <button className="button button-primary" disabled={!files.length || loading} onClick={onExtract} type="button">
+        <p className="muted flex items-center gap-2 text-xs"><FileImage size={15} /> {storageNote}</p>
+        <button className="button button-primary flex-none" disabled={!files.length || loading} onClick={onExtract} type="button">
           {loading ? <span className="spinner" /> : null}
           {loading ? loadingLabel : actionLabel}
         </button>

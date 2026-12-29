@@ -5,6 +5,7 @@ import { SearchInput } from '../common/SearchInput';
 import { SheetTable } from '../common/SheetTable';
 import type { Company } from '../../types/transaction';
 import { confirmDialog } from '../../lib/ui/confirm';
+import { useEscape } from '../../lib/ui/useEscape';
 
 export type ListKind = 'customers' | 'suppliers' | 'employees' | 'bank-accounts' | 'sales' | 'purchases' | 'items';
 type Row = Record<string, string>;
@@ -95,6 +96,7 @@ export function ListTableEditor({ kind, company, busy, onSave, onClose }: { kind
   const close = async () => {
     if (!dirty || await confirmDialog({ title: 'Thay đổi chưa lưu', message: 'Bỏ các thay đổi chưa lưu?', confirmText: 'Bỏ thay đổi', danger: true })) onClose();
   };
+  useEscape(() => void close());
   const save = async () => {
     setError('');
     const message = await onSave(rows.map(({ _key, ...row }) => row));

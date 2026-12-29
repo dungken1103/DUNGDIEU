@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowDownToLine, GitCompare, History, LoaderCircle, Pencil, RotateCcw, ScrollText, Star, Trash2, X } from 'lucide-react';
+import { ArrowDownToLine, ChevronDown, ChevronRight, GitCompare, History, LoaderCircle, Pencil, RotateCcw, ScrollText, Star, Trash2, X } from 'lucide-react';
 import { downloadFile, errorMessage } from '../../lib/core/api';
 import { formatMoney, matchesSearch } from '../../lib/core/text';
 import { confirmDialog } from '../../lib/ui/confirm';
 import {
   type InvoiceVersion, type VersionCompare, type VersionDiffItem, compareInvoiceVersions, deleteInvoiceVersion, listInvoiceVersions, updateInvoiceVersion,
 } from '../../lib/invoice/invoiceSessions';
+import { runModeText } from '../../lib/invoice/syncRun';
 import { SearchInput } from '../common/SearchInput';
+import { RunInfo } from './RunInfo';
 import { VersionLog } from './RunLog';
 import { SheetTable } from '../common/SheetTable';
 
@@ -56,7 +58,12 @@ function previousText(version: InvoiceVersion) {
  * Các bản của phiên hóa đơn: mỗi lần lấy xong chụp lại cả bảng. Ghi chú, gắn sao (bản gắn sao không tự xóa, phiên có bản
  * gắn sao cũng không tự xóa), xóa lẻ, "Dùng bản này", chọn 2 bản để so (lệch tiền vì đâu, lý do, cách kiểm tra).
  */
-export function InvoiceVersionsPanel({ sessionId, year, refreshKey, busy, onRestore, onStarred }: {
+export function InvoiceVersionsPanel({ sessionId, year, refreshKey, busy, open, onOpen, onRestore, onStarred, onLoaded }: {
+  /** Danh sách bản vừa tải → thanh phiên hiện các lượt gần nhất. */
+  onLoaded: (versions: InvoiceVersion[]) => void;
+  /** Đang mở danh sách bản (mặc định thu gọn, trang giữ trạng thái để thanh phiên mở được). */
+  open: boolean;
+  onOpen: (open: boolean) => void;
   sessionId: string;
   year: number;
   /** Đổi số này → tải lại danh sách (vừa lấy xong / máy chạy vừa lưu). */
@@ -98,6 +105,7 @@ export function InvoiceVersionsPanel({ sessionId, year, refreshKey, busy, onRest
   }, [sessionId]);
   useEffect(() => { setCompare(null); setPicked([]); setEditing(null); setLogOf(null); }, [sessionId]);
   useEffect(() => void load(), [load, refreshKey]);
+  useEffect(() => onLoaded(versions), [versions]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const patch = async (version: InvoiceVersion, change: { note?: string; starred?: boolean }) => {
     try {
@@ -158,26 +166,24 @@ export function InvoiceVersionsPanel({ sessionId, year, refreshKey, busy, onRest
 
   const toggle = (id: string) => setPicked((list) => (list.includes(id) ? list.filter((item) => item !== id) : [...list.slice(-1), id]));
 
-  const listed = versions.filter((version) => matchesSearch(query, version.note, version.summary, version.createdBy, SOURCE[version.source], formatTime(version.createdAt)));
+  const listed = versions.filter((version) => matchesSearch(query, version.note, version.summary, runModeText(version.fetchMode), version.createdBy, SOURCE[version.source], formatTime(version.createdAt)));
   const visible = showAll || query.trim() ? listed : listed.slice(0, 5);
   const starred = versions.filter((version) => version.starred).length;
 
   return (
-    <section className="card">
-      <div className="section-heading">
-        <div>
-          <p className="eyebrow">CÁC BẢN ĐÃ LẤY</p>
-          <h2><History className="mr-2 inline text-slate-400" size={17} />Bản của phiên năm {year}</h2>
-          <p className="muted mt-1 text-sm">
-            Mỗi lần lấy hóa đơn xong tự lưu lại cả bảng thành một bản. Chọn 2 bản để <b>so</b> (lệch tiền vì đâu, lý do, cách kiểm tra), ghi chú bản nào ưng ý,
-            {' '}<b>Dùng bản này</b> để đưa bảng về bản đó. Bản không gắn sao tự xóa sau {keepDays} ngày (luôn giữ bản mới nhất); gắn sao ⭐ để giữ
-            {starred ? ` — đang có ${starred} bản gắn sao nên phiên không tự xóa` : ' — phiên có bản gắn sao cũng không tự xóa'}.
-          </p>
-        </div>
+    <section className="card" id="invoice-versions">
+      <button type="button" className="flex w-full flex-wrap items-center gap-2 text-left" onClick={() => onOpen(!open)} aria-expanded={open}>
+        {open ? <ChevronDown size={18} className="shrink-0 text-slate-500" /> : <ChevronRight size={18} className="shrink-0 text-slate-500" />}
+        <span className="font-semibold text-slate-800"><History className="mr-1.5 inline text-slate-400" size={16} />Các bản đã lấy của phiên năm {year} ({versions.length})</span>
+        {versions[0] && <span className="muted text-sm">· mới nhất {formatTime(versions[0].createdAt)}{starred ? ` · ${starred} bản gắn sao` : ''}</span>}
         {loading && <LoaderCircle size={16} className="animate-spin text-slate-400" />}
-      </div>
+      </button>
 
       {error && <div className="error-banner mt-3" role="alert">{error}</div>}
+      {open && (<>
+      <p className="muted mt-2 text-sm">
+        Mỗi lần lấy xong, cả bảng được lưu thành một bản. Bản không gắn sao tự xóa sau {keepDays} ngày (luôn giữ bản mới nhất); gắn sao thì giữ cả bản lẫn phiên.
+      </p>
 
       {versions.length > 5 && (
         <SearchInput className="mt-4 w-full sm:w-96" value={query} onChange={setQuery} placeholder="Tìm bản theo ghi chú, người lấy, ngày…" count={listed.length} />
@@ -209,11 +215,10 @@ export function InvoiceVersionsPanel({ sessionId, year, refreshKey, busy, onRest
                 <Star size={16} className={version.starred ? 'fill-amber-400 text-amber-500' : 'text-slate-400'} />
               </button>
               <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2 font-semibold text-slate-700">
-                  {formatTime(version.createdAt)}
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <RunInfo version={version} />
                   <span className="badge badge-neutral">{SOURCE[version.source] || version.source || 'Bản'}</span>
                   {latest && <span className="badge badge-info">Mới nhất</span>}
-                  {!version.ok && <span className="badge badge-warn">Lượt lỗi — phần đã lấy</span>}
                   {version.createdBy && <span className="text-xs font-normal text-slate-500">· {version.createdBy}</span>}
                 </div>
                 <div className="muted text-xs">{version.invoiceCount} hóa đơn · {version.xmlCount} XML · {totalsText(version)}</div>
@@ -262,6 +267,7 @@ export function InvoiceVersionsPanel({ sessionId, year, refreshKey, busy, onRest
       )}
 
       {compare && <CompareView compare={compare} year={year} onClose={() => setCompare(null)} />}
+      </>)}
     </section>
   );
 }

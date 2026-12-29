@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RefreshCw, ScrollText, Square, Server, KeyRound, Users } from 'lucide-react';
+import { ScrollText, Square, Server, KeyRound, Users } from 'lucide-react';
 import { api, errorMessage } from '../../lib/core/api';
 import { PasswordInput } from '../account/PasswordInput';
 import type { CompanySummary } from '../../types/transaction';
 import { RunnerJobLog } from './RunLog';
 import { SheetTable } from '../common/SheetTable';
+import { FetchChoice, RunButtons, type DetailMode } from './FetchChoice';
+import { PeriodButtons } from './PeriodButtons';
+import { DateInput } from '../common/DateInput';
+import { isoDay as isoDate, monthEndOf } from '../../lib/invoice/periods';
+import { useLoginTaxCode } from '../../lib/invoice/useLoginTaxCode';
+import type { RunMissing } from '../../lib/invoice/missing';
 
 /**
  * Lấy hóa đơn từ cổng thuế do MÁY CHỦ chạy (không mở trình duyệt trên máy nhân viên).
@@ -14,7 +20,7 @@ import { SheetTable } from '../common/SheetTable';
  */
 type Mode = 'purchase' | 'sold' | 'both';
 type JobStatus = 'QUEUED' | 'RUNNING' | 'DONE' | 'FAILED' | 'CANCELLED';
-interface JobView {
+export interface ServerJobView {
   id: string;
   status: JobStatus;
   phase: string;
@@ -23,7 +29,10 @@ interface JobView {
   invoiceCount: number;
   error?: string;
   queueAhead?: number;
+  /** Phần chưa lấy được (có khi lượt kết thúc). */
+  missing?: RunMissing;
 }
+type JobView = ServerJobView;
 interface QueueRow {
   id: string;
   companyName: string;
@@ -49,52 +58,83 @@ const CHECKS = [
   ['8', 'Cục Thuế đã nhận hóa đơn có mã khởi tạo từ máy tính tiền'],
 ] as const;
 
-const isoDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const shortTime = (iso?: string) => (iso ? new Date(iso).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : '');
-const digits = (value: string) => value.replace(/\D/g, '');
+/** Lượt mình đã đẩy (của tab này) — tải lại trang vẫn theo dõi tiếp, vẫn bấm Dừng được. */
+const JOB_KEY = 'soSach.serverJob';
+interface PushedJob { id: string; companyId: string; companyName?: string; /** Năm của phiên nhận kết quả. */ year?: number; from: string; to: string }
+function savedJob(): PushedJob | null {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(JOB_KEY) || 'null') as PushedJob | null;
+    return saved?.id ? saved : null;
+  } catch { return null; }
+}
+const saveJob = (job: PushedJob | null) => {
+  try { if (job) sessionStorage.setItem(JOB_KEY, JSON.stringify(job)); else sessionStorage.removeItem(JOB_KEY); } catch { /* trình duyệt chặn lưu → chỉ mất phần theo dõi lại sau F5 */ }
+};
+const isGone = (error: unknown) => (error as { response?: { status?: number } } | null)?.response?.status === 404;
 
-export function ServerSyncPanel({ companyId, year, onJobDone }: {
+export function ServerSyncPanel({ tab, companyId, year, preferMerge, loading = false, onStart, onJobDone }: {
+  /** Trang đang mở phiên → chờ xong mới cho đẩy (chưa biết phiên đã có hóa đơn chưa). */
+  loading?: boolean;
+  /** Phiên đã có hóa đơn → nút gộp là nút chính. */
+  preferMerge?: boolean;
+  /** 'list' = tab Tải tổng hợp; 'detail' = tab Tải chi tiết. */
+  tab: 'list' | 'detail';
+  /** Đẩy lượt mới thành công. */
+  onStart?: () => void;
   /** Công ty đang chọn trên trang → tự tra tên + MST điền sẵn, và là phiên để máy chủ lưu kết quả về. */
   companyId?: string;
   /** Năm của phiên để máy chủ lưu kết quả về. */
   year?: number;
   /** Lượt chạy xong trên máy chủ (đã tự lưu vào phiên) → báo trang làm tươi phiên. */
-  onJobDone?: (jobId: string) => void;
+  onJobDone?: (job: ServerJobView, range: { from: string; to: string }) => void;
 }) {
   const now = new Date();
-  const [company, setCompany] = useState<CompanySummary | null>(null);
+  const [companies, setCompanies] = useState<CompanySummary[]>([]);
+  const company = companies.find((item) => item.id === companyId);
   const companyName = company?.name;
   const taxCode = company?.taxCode;
   const [mode, setMode] = useState<Mode>('both');
-  const [check, setCheck] = useState<string>('5'); // kết quả kiểm tra hóa đơn mua vào; 'all' = cả 3 loại
+  const [check, setCheck] = useState<string>(tab === 'list' ? 'all' : '5'); // kết quả kiểm tra hóa đơn mua vào; 'all' = cả 3 loại
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [from, setFrom] = useState(isoDate(new Date(now.getFullYear(), now.getMonth(), 1)));
   const [to, setTo] = useState(isoDate(now));
-  const xml = true; // máy chạy luôn tải XML gốc
+  /** Cách lấy ở tab Tải chi tiết — người đẩy chọn cho từng lượt. */
+  const [detailChoice, setDetailChoice] = useState<DetailMode>('xml');
   const [error, setError] = useState('');
-  const [job, setJob] = useState<JobView | null>(null);
+  /** Lượt đang theo dõi: công ty + khoảng ngày lúc đẩy (ô nhập / công ty trên trang có thể đã đổi). */
+  const pushed = useRef<PushedJob | null>(savedJob());
+  const [job, setJob] = useState<JobView | null>(() => (pushed.current ? { id: pushed.current.id, status: 'QUEUED', phase: '', done: 0, total: 0, invoiceCount: 0 } : null));
   const [queue, setQueue] = useState<QueueView | null>(null);
   const [pushing, setPushing] = useState(false);
   /** Đang mở nhật ký lượt của mình (máy chạy gửi lên máy chủ vài giây một lần). */
   const [showLog, setShowLog] = useState(false);
-  const doneRef = useRef<(id: string) => void>();
-  doneRef.current = onJobDone;
+  const doneRef = useRef<(job: ServerJobView) => void>();
+  // Lượt của công ty khác với công ty đang chọn → không đụng tới bảng đang xem (chọn lại công ty đó là thấy dữ liệu mới).
+  doneRef.current = (done) => { const run = pushed.current; if (run && run.companyId === companyId && (run.year ?? year) === year) onJobDone?.(done, { from: run.from, to: run.to }); };
+
+  useEffect(() => { setMode('both'); setCheck(tab === 'list' ? 'all' : '5'); }, [tab]);
 
   // Tra tên + MST của công ty đang chọn.
   useEffect(() => {
-    if (!companyId) { setCompany(null); return; }
+    if (!companyId) return;
     let live = true;
-    api.get<CompanySummary[]>('/companies').then(({ data }) => { if (live) setCompany(data.find((c) => c.id === companyId) || null); }).catch(() => { if (live) setCompany(null); });
+    api.get<CompanySummary[]>('/companies').then(({ data }) => { if (live) setCompanies(data); }).catch(() => { if (live) setCompanies([]); });
     return () => { live = false; };
   }, [companyId]);
 
-  // Điền sẵn MST theo công ty đang chọn (chỉ khi ô còn trống → không đè khi người dùng tự sửa).
-  useEffect(() => {
-    if (taxCode && !username) setUsername(digits(taxCode));
-  }, [taxCode]); // eslint-disable-line react-hooks/exhaustive-deps
+  useLoginTaxCode(companyId, taxCode, username, setUsername);
 
   const live = job?.status === 'RUNNING' || job?.status === 'QUEUED';
+  /** Lượt đang theo dõi là của công ty khác với công ty đang chọn trên trang (đổi công ty trong lúc máy chủ chạy). */
+  const run = job ? pushed.current : null;
+  const otherYear = !!run?.year && !!year && run.year !== year;
+  const otherCompany = !!run && (run.companyId !== companyId || otherYear);
+  const runCompany = run ? run.companyName || companies.find((item) => item.id === run.companyId)?.name || (otherCompany ? 'công ty khác' : '') : '';
+  const runName = runCompany && otherYear ? `${runCompany} (năm ${run!.year})` : runCompany;
+  const jobLabel = useRef('');
+  jobLabel.current = runName ? `lượt này của ${runName}` : 'lượt này';
 
   // Theo dõi lượt của mình.
   useEffect(() => {
@@ -118,10 +158,19 @@ export function ServerSyncPanel({ companyId, year, onJobDone }: {
         if (finished || more) {
           shown = next.done || 0;
           lastRefresh = Date.now();
-          doneRef.current?.(next.id);
+          if (finished) saveJob(null);
+          doneRef.current?.(next);
         }
-      } catch { /* mạng chập chờn → lần sau thử lại */ } finally { busy = false; }
+      } catch (pollError) {
+        // Mạng chập chờn → lần sau hỏi lại. Máy chủ báo không còn lượt → thôi chờ, mở khóa ô nhập (hỏi tiếp cũng không bao giờ có).
+        if (stop || !isGone(pollError)) return;
+        saveJob(null);
+        setJob(null);
+        setError(`Máy chủ không còn ${jobLabel.current} (máy chủ vừa khởi động lại hoặc lượt đã quá hạn). Hóa đơn đã lấy vẫn nằm trong phiên của công ty; bấm "Chạy gộp phiên cũ" để lấy nốt phần còn thiếu.`);
+        doneRef.current?.({ ...job, status: 'CANCELLED' });
+      } finally { busy = false; }
     };
+    void tick();
     const timer = setInterval(tick, 2000);
     return () => { stop = true; clearInterval(timer); };
   }, [job?.id, live]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -139,7 +188,9 @@ export function ServerSyncPanel({ companyId, year, onJobDone }: {
     return () => clearInterval(timer);
   }, [loadQueue]);
 
-  const push = async () => {
+  /** Đổi ngày bắt đầu → ngày kết thúc là cuối tháng đó (giống cách lấy bằng tiện ích). */
+  const changeFrom = (value: string) => { setFrom(value); if (value) setTo(monthEndOf(value)); };
+  const push = async (fresh: boolean) => {
     setError('');
     if (!companyId) { setError('Chọn công ty trước để máy chủ lưu kết quả vào phiên của công ty.'); return; }
     if (!username.trim() || !password) { setError('Nhập tài khoản (MST) và mật khẩu cổng thuế.'); return; }
@@ -149,9 +200,13 @@ export function ServerSyncPanel({ companyId, year, onJobDone }: {
     setPushing(true);
     try {
       const kinds: Mode[] = mode === 'both' ? ['purchase', 'sold'] : [mode];
-      const body = { username: username.trim(), password, companyName, companyId, year, kinds, from, to, xml, check: mode === 'sold' ? 'all' : check };
+      const fetchMode = tab === 'list' ? 'list' : detailChoice;
+      const body = { username: username.trim(), password, companyName, companyId, year, kinds, from, to, xml: fetchMode === 'xml', fetchMode, fresh, check: mode === 'sold' ? 'all' : check };
       const started = (await api.post<JobView>('/tax-portal/push', body)).data;
       setPassword(''); // mật khẩu không giữ lại trên trang
+      pushed.current = { id: started.id, companyId, companyName, year, from, to };
+      saveJob(pushed.current);
+      onStart?.();
       setJob(started);
       void loadQueue();
     } catch (e) {
@@ -163,7 +218,15 @@ export function ServerSyncPanel({ companyId, year, onJobDone }: {
 
   const cancel = async () => {
     if (!job) return;
-    try { setJob((await api.post<JobView>(`/tax-portal/sync/${job.id}/cancel`, {})).data); void loadQueue(); } catch { /* bỏ qua */ }
+    setError('');
+    try {
+      const next = (await api.post<JobView>(`/tax-portal/sync/${job.id}/cancel`, {})).data;
+      if (next.status !== 'RUNNING' && next.status !== 'QUEUED') { saveJob(null); doneRef.current?.(next); }
+      setJob(next);
+      void loadQueue();
+    } catch (cancelError) {
+      setError(await errorMessage(cancelError, 'Chưa dừng được lượt trên máy chủ, bấm Dừng lại lần nữa.'));
+    }
   };
 
   const kindButton = (value: Mode, label: string) => (
@@ -175,9 +238,9 @@ export function ServerSyncPanel({ companyId, year, onJobDone }: {
 
   const myLine = () => {
     if (!job) return null;
-    if (job.status === 'QUEUED') return `Đang chờ tới lượt${job.queueAhead ? ` — còn ${job.queueAhead} người trước bạn` : ' — sắp tới lượt'}.`;
+    if (job.status === 'QUEUED') return !job.phase && !queue ? 'Đang hỏi lại lượt đã đẩy…' : `Đang chờ tới lượt${job.queueAhead ? ` — còn ${job.queueAhead} người trước bạn` : ' — sắp tới lượt'}.`;
     if (job.status === 'RUNNING') return `${job.phase}${job.total ? ` (${job.done}/${job.total})` : ''}`;
-    if (job.status === 'DONE') return `Xong: ${job.invoiceCount} hóa đơn.`;
+    if (job.status === 'DONE') return job.phase || 'Xong.'; // câu tổng kết của máy chạy; invoiceCount luôn 0 vì hóa đơn lưu thẳng vào phiên
     if (job.status === 'CANCELLED') return 'Đã dừng.';
     if (job.status === 'FAILED') return `Lỗi: ${job.error || 'không rõ'}`;
     return job.phase;
@@ -188,44 +251,15 @@ export function ServerSyncPanel({ companyId, year, onJobDone }: {
       <div className="flex items-center gap-2 text-base font-semibold text-slate-700">
         <Server size={18} /> Máy chủ tự lấy hóa đơn {companyName ? <span className="text-slate-500 font-normal">· {companyName}</span> : null}
       </div>
-      <p className="muted text-sm">
-        Máy chủ chạy giúp bằng Chrome + tiện ích đồng bộ trên máy chủ — không mở gì trên máy bạn. Mật khẩu chỉ giữ trong bộ nhớ máy chủ tới lúc
-        tới lượt, giao cho máy chạy xong là xóa, không lưu. Lấy được tới đâu máy chủ lưu vào phiên của công ty tới đó, nên bạn có thể tắt máy
-        mà không mất dữ liệu — ai chọn đúng công ty đều thấy phiên. Các lượt chạy lần lượt, mỗi lúc một lượt.
-      </p>
+      <p className="muted text-sm">Đẩy xong có thể tắt máy: lấy được tới đâu máy chủ lưu vào phiên của công ty tới đó. Mật khẩu dùng một lần rồi xóa.</p>
       {!companyId && <p className="text-sm font-medium text-amber-700">Hãy chọn công ty ở trên trước, rồi mới đẩy lên máy chủ.</p>}
 
-      <div className="flex flex-wrap items-end gap-3">
+      <div className="flex">
         <div className="flex rounded-full border border-slate-200 p-1">
           {kindButton('purchase', 'Mua vào')}{kindButton('sold', 'Bán ra')}{kindButton('both', 'Cả hai')}
         </div>
-        <label className="block">
-          <span className="mb-1 block text-sm font-medium text-slate-600">Tài khoản HĐĐT (MST)</span>
-          <input className="text-input h-12 w-48 text-base" value={username} disabled={live} onChange={(e) => setUsername(e.target.value)} placeholder="VD: 2902194847" name="hddt-mst" autoComplete="off" data-lpignore="true" />
-        </label>
-        <label className="block">
-          <span className="mb-1 block text-sm font-medium text-slate-600"><KeyRound size={13} className="mr-1 inline" />Mật khẩu (không lưu)</span>
-          <PasswordInput className="text-input h-12 w-48 text-base" value={password} disabled={live} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !live && !pushing) void push(); }} name="hddt-password" autoComplete="new-password" />
-        </label>
-        <label className="block">
-          <span className="mb-1 block text-sm font-medium text-slate-600">Ngày lập từ</span>
-          <input type="date" className="text-input h-12 w-44 text-base" value={from} disabled={live} onChange={(e) => setFrom(e.target.value)} />
-        </label>
-        <label className="block">
-          <span className="mb-1 block text-sm font-medium text-slate-600">đến</span>
-          <input type="date" className="text-input h-12 w-44 text-base" value={to} disabled={live} onChange={(e) => setTo(e.target.value)} />
-        </label>
-        <div className="flex items-end gap-2">
-          {live ? (
-            <button className="button button-secondary h-12 px-6 text-base" onClick={() => void cancel()} type="button"><Square size={16} /> Dừng</button>
-          ) : (
-            <button className="button button-primary h-12 px-6 text-base" onClick={() => void push()} disabled={pushing || !companyId} type="button" title={!companyId ? 'Chọn công ty trước' : undefined}>
-              <RefreshCw size={18} /> {pushing ? 'Đang đẩy…' : 'Đẩy lên máy chủ chạy'}
-            </button>
-          )}
-        </div>
       </div>
-
+      {tab === 'detail' && <FetchChoice value={detailChoice} disabled={live} onChange={setDetailChoice} />}
       {mode !== 'sold' && (
         <label className="flex flex-wrap items-center gap-2 text-base text-slate-700">
           <span className="font-medium text-slate-600">Kết quả kiểm tra (hóa đơn mua vào)</span>
@@ -236,11 +270,40 @@ export function ServerSyncPanel({ companyId, year, onJobDone }: {
         </label>
       )}
 
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_1fr_auto_auto]">
+        <label className="block">
+          <span className="mb-1 block text-sm font-medium text-slate-600">Tài khoản HĐĐT (MST)</span>
+          <input className="text-input h-12 w-full text-base" value={username} disabled={live} onChange={(e) => setUsername(e.target.value)} placeholder="VD: 2902194847" name="hddt-mst" autoComplete="off" data-lpignore="true" />
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-sm font-medium text-slate-600"><KeyRound size={13} className="mr-1 inline" />Mật khẩu (không lưu)</span>
+          <PasswordInput className="text-input h-12 w-full text-base" value={password} disabled={live} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !live && !pushing && !loading) void push(!preferMerge); }} name="hddt-password" autoComplete="new-password" />
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-sm font-medium text-slate-600">Ngày lập từ</span>
+          <DateInput className="text-input h-12 w-44 text-base" value={from} disabled={live} onChange={changeFrom} />
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-sm font-medium text-slate-600">đến</span>
+          <DateInput className="text-input h-12 w-44 text-base" value={to} disabled={live} onChange={setTo} />
+        </label>
+      </div>
+
+      <PeriodButtons from={from} to={to} disabled={live} onPick={(start, end) => { setFrom(start); setTo(end); }} />
+      <div className="flex flex-wrap items-center gap-2">
+        {live ? (
+          <button className="button button-secondary h-12 px-6 text-base" onClick={() => void cancel()} type="button"><Square size={16} /> Dừng{otherCompany ? ` lượt của ${runName}` : ''}</button>
+        ) : (
+          <RunButtons list={tab === 'list'} disabled={pushing || loading || !companyId} blocked={companyId ? '' : 'Chọn công ty trước.'} preferMerge={preferMerge} onRun={(fresh) => void push(fresh)} />
+        )}
+      </div>
+
       {error && <div className="text-sm font-medium text-red-700" role="alert">{error}</div>}
       {job && (
-        <div className={`rounded-lg px-3 py-2 text-sm font-medium ${job.status === 'FAILED' ? 'bg-red-50 text-red-700' : job.status === 'DONE' ? 'bg-green-50 text-green-700' : 'bg-slate-50 text-slate-700'}`}>
+        <div data-testid="my-server-job" className={`rounded-lg px-3 py-2 text-sm font-medium ${job.status === 'FAILED' ? 'bg-red-50 text-red-700' : job.status === 'DONE' ? 'bg-green-50 text-green-700' : 'bg-slate-50 text-slate-700'}`}>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="min-w-0 flex-1">{myLine()}</span>
+            <span className="min-w-0 flex-1">{runName && <b>{runName}: </b>}{myLine()}
+              {otherCompany && <span className="block text-xs font-normal">Đây không phải {otherYear && run!.companyId === companyId ? 'năm' : 'công ty'} đang chọn. {live ? 'Lượt này xong (hoặc bấm Dừng) mới đẩy được lượt khác.' : 'Chọn lại công ty và năm đó ở trên để xem hóa đơn vừa lấy.'}</span>}</span>
             <button className={showLog ? 'button button-primary' : 'button button-secondary'} type="button" onClick={() => setShowLog(!showLog)} title="Xem quá trình máy chủ chạy lượt này">
               <ScrollText size={14} /> {showLog ? 'Ẩn nhật ký' : 'Xem nhật ký'}
             </button>

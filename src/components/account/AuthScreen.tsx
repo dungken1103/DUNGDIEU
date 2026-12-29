@@ -72,14 +72,30 @@ export function LoginScreen() {
 /** Đã đăng nhập nhưng tài khoản chưa được duyệt. */
 export function PendingScreen() {
   const { user, refresh, logout } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  /** Được duyệt thì màn hình này tự biến mất; còn ở đây nghĩa là vẫn chờ, phải nói rõ để không tưởng nút hỏng. */
+  const check = async () => {
+    setBusy(true);
+    setMessage('');
+    try {
+      await refresh();
+      setMessage(`Vẫn chưa được duyệt (kiểm tra lúc ${new Date().toLocaleTimeString('vi-VN')}).`);
+    } catch (requestError) {
+      setMessage(await errorMessage(requestError, 'Không kiểm tra được, thử lại sau.'));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <main className="auth-page">
       <section className="card auth-card text-center">
         <div className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-amber-50 text-amber-600"><Clock size={24} /></div>
-        <h2 className="mt-4">Đang chờ duyệt</h2>
+        <h2 className="mt-4 text-lg font-bold text-slate-900">Đang chờ duyệt</h2>
         <p className="muted mt-2 text-sm">Tài khoản <b>{user?.email}</b> đã đăng ký. Quản trị viên cần duyệt trước khi bạn dùng được công cụ.</p>
+        {message && <p className="mt-3 text-sm font-medium text-amber-700" role="status">{message}</p>}
         <div className="mt-5 flex justify-center gap-2">
-          <button className="button button-primary" onClick={() => void refresh()} type="button">Kiểm tra lại</button>
+          <button className="button button-primary" disabled={busy} onClick={() => void check()} type="button">{busy && <span className="spinner" />} Kiểm tra lại</button>
           <button className="button button-ghost" onClick={() => void logout()} type="button"><LogOut size={15} /> Đăng xuất</button>
         </div>
       </section>

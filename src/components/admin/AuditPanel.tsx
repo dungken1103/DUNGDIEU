@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import { RefreshCw, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
+import { Pager } from '../common/Pager';
 import { api, errorMessage } from '../../lib/core/api';
 import type { User } from '../../lib/core/auth';
 import { ExcelFilterCell, ExcelFilterStatus } from '../common/ExcelFilter';
@@ -68,7 +69,7 @@ function readableSummary(row: AuditRow) {
 const PAGE_SIZE = 100;
 
 /** Nhật ký thao tác (admin): ai làm gì, lúc nào, thành công hay thất bại. */
-export function AuditPanel({ onClose }: { onClose: () => void }) {
+export function AuditPanel() {
   const [rows, setRows] = useState<AuditRow[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [userId, setUserId] = useState('');
@@ -86,23 +87,27 @@ export function AuditPanel({ onClose }: { onClose: () => void }) {
   const [loading, setLoading] = useState(false);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
-  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  /** Số thứ tự lần hỏi: đổi bộ lọc nhanh thì chỉ nhận câu trả lời của lần hỏi cuối. */
+  const request = useRef(0);
   // Đổi bộ lọc → về trang 1.
   useEffect(() => { setPage(1); }, [userId, action, search, failedOnly]);
 
   const load = useCallback(async () => {
+    const mine = ++request.current;
     setLoading(true);
     try {
       const { data } = await api.get<{ rows: AuditRow[]; total: number }>('/audit', {
         params: { limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE, userId: userId || undefined, action: action || undefined, search: search.trim() || undefined, failed: failedOnly ? 1 : undefined },
       });
+      if (mine !== request.current) return;
       setRows(data.rows);
       setTotal(data.total);
       setError('');
     } catch (requestError) {
-      setError(await errorMessage(requestError, 'Không tải được nhật ký.'));
+      const message = await errorMessage(requestError, 'Không tải được nhật ký.');
+      if (mine === request.current) setError(message);
     } finally {
-      setLoading(false);
+      if (mine === request.current) setLoading(false);
     }
   }, [userId, action, search, failedOnly, page]);
 
@@ -117,31 +122,11 @@ export function AuditPanel({ onClose }: { onClose: () => void }) {
   }, []);
 
   const visible = rows;
-  const pager = (
-    <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-slate-600">
-      <span>{total.toLocaleString('vi-VN')} dòng · trang {page.toLocaleString('vi-VN')} / {pages.toLocaleString('vi-VN')} ({PAGE_SIZE} dòng mỗi trang, mới nhất trước)</span>
-      <span className="ml-auto flex items-center gap-1">
-        <button className="button button-ghost text-xs" type="button" disabled={loading || page <= 1} onClick={() => setPage(1)}>« Đầu</button>
-        <button className="button button-ghost text-xs" type="button" disabled={loading || page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>‹ Trước</button>
-        <input className="text-input w-16 py-1 text-center text-xs" type="number" min={1} max={pages} value={page} aria-label="Trang"
-          onChange={(event) => { const value = Math.floor(Number(event.target.value)); if (value >= 1 && value <= pages) setPage(value); }} />
-        <button className="button button-ghost text-xs" type="button" disabled={loading || page >= pages} onClick={() => setPage((value) => Math.min(pages, value + 1))}>Sau ›</button>
-        <button className="button button-ghost text-xs" type="button" disabled={loading || page >= pages} onClick={() => setPage(pages)}>Cuối »</button>
-      </span>
-    </div>
-  );
 
   return (
     <div className="admin-embed" role="dialog" aria-modal="true">
       <section className="card panel-modal">
-        <div className="section-heading">
-          <div>
-            <p className="eyebrow">QUẢN TRỊ</p>
-            <h2>Nhật ký thao tác</h2>
-            <p className="muted mt-1">Ai làm gì, lúc nào. Tự lưu phiên làm việc được gộp thành một dòng (cột "Số lần", giờ là lần sửa cuối). Lưu 365 ngày.</p>
-          </div>
-          <button className="icon-button" onClick={onClose} aria-label="Đóng" type="button"><X size={18} /></button>
-        </div>
+        <p className="muted text-sm">Tự lưu phiên làm việc được gộp thành một dòng (cột "Số lần", giờ là lần sửa cuối). Lưu 365 ngày.</p>
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <select className="cell-select" value={userId} onChange={(event) => setUserId(event.target.value)} aria-label="Người dùng">
@@ -158,7 +143,7 @@ export function AuditPanel({ onClose }: { onClose: () => void }) {
 
         {error && <div className="error-banner mt-3" role="alert">{error}</div>}
 
-        {pager}
+        <Pager total={total} page={page} pageSize={PAGE_SIZE} onPage={setPage} disabled={loading} />
         <ExcelFilterStatus state={excel} shown={excel.apply(visible).length} total={visible.length} />
         <div className="table-scroll mt-4">
           <SheetTable sheet="audit" className="transaction-table">
@@ -185,7 +170,7 @@ export function AuditPanel({ onClose }: { onClose: () => void }) {
             </tbody>
           </SheetTable>
         </div>
-        {total > PAGE_SIZE && pager}
+        {total > PAGE_SIZE && <Pager total={total} page={page} pageSize={PAGE_SIZE} onPage={setPage} disabled={loading} />}
         <p className="muted mt-1 text-xs">Lọc ở dòng dưới tiêu đề cột chỉ lọc trong trang đang xem; muốn tìm trong toàn bộ nhật ký thì dùng ô tìm / chọn người dùng / loại thao tác ở trên.</p>
       </section>
     </div>

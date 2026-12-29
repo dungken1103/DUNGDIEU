@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
-import { ArrowDownToLine, FolderUp, LayoutGrid, Upload, X } from 'lucide-react';
-import { BrandLogo } from '../BrandLogo';
-import { AccountMenu } from '../account/AccountMenu';
+import { ArrowDownToLine, FolderUp, Trash2, Upload, X } from 'lucide-react';
+import { PageHeader } from '../common/PageHeader';
 import { SheetTable } from '../common/SheetTable';
 import { api, downloadFile, errorMessage } from '../../lib/core/api';
+import { confirmDialog } from '../../lib/ui/confirm';
+import { pickedFromDrop } from '../../lib/stock/dropFiles';
 import { compareInvoices, explain, guessDirection, guessMapping, hasBasis, readInvoices, type Basis, type Direction, type MatchedRow, type Mapping, type Rows } from '../../lib/compare/compare';
 
 /** Một trang tính của một file = một nguồn để đối chiếu. */
@@ -29,6 +30,7 @@ export function ComparePage({ onHome }: { onHome: () => void }) {
   const [chosenBasis, setBasis] = useState<Basis>('total');
   const [goc, setGoc] = useState<Record<Direction, number>>({ sold: 0, purchase: 0 });
   const [busy, setBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [filter, setFilter] = useState<Filter>('diff');
   const [checkDate, setCheckDate] = useState(true);
   const [tolerance, setTolerance] = useState('10');
@@ -39,11 +41,16 @@ export function ComparePage({ onHome }: { onHome: () => void }) {
 
   const patch = (id: number, next: Partial<Source>) => setSources((current) => current.map((source) => (source.id === id ? { ...source, ...next } : source)));
 
+  const clearAll = async () => {
+    if (!(await confirmDialog({ title: 'Xóa hết file', message: 'Bỏ hết các file đã đưa vào và các lý do đã ghi?', confirmText: 'Xóa hết', danger: true }))) return;
+    setSources([]); setNotes({}); setGoc({ sold: 0, purchase: 0 }); setError('');
+  };
+
   const load = async (picked: File[]) => {
     // Chọn cả thư mục: chỉ lấy file Excel / CSV (kể cả thư mục con), bỏ file tạm "~$…" Excel tạo khi đang mở file.
     const files = picked.filter((file) => /\.(xlsx|xls|csv)$/i.test(file.name) && !file.name.startsWith('~$'));
     if (!files.length) {
-      setError(picked.length ? 'Thư mục không có file Excel / CSV nào.' : '');
+      setError(picked.length ? 'Không có file Excel / CSV nào trong các file vừa chọn.' : '');
       return;
     }
     setBusy(true);
@@ -165,24 +172,19 @@ export function ComparePage({ onHome }: { onHome: () => void }) {
 
   return (
     <main className="min-h-screen pb-12">
-      <header className="app-header">
-        <div className="page-wide flex items-center justify-between gap-4 py-2.5">
-          <div className="flex items-center gap-3">
-            <div className="brand-mark"><BrandLogo /></div>
-            <div className="font-bold tracking-tight text-slate-900">Dịch vụ kế toán <span className="font-normal text-slate-400">· Đối chiếu hóa đơn</span></div>
-          </div>
-          <div className="flex items-center gap-2">
-            <button className="button button-ghost" onClick={onHome} type="button"><LayoutGrid size={15} /> Trang chủ</button>
-            <AccountMenu />
-          </div>
-        </div>
-      </header>
+      <PageHeader title="So sánh file hóa đơn" onHome={onHome} />
 
       <div className="page-wide space-y-4 pt-4">
         <section className="card">
           <h2 className="text-lg font-bold text-slate-900">Chọn file cần đối chiếu</h2>
           <p className="muted mt-1 text-sm">Đưa mọi file (hoặc cả thư mục) vào một lượt: danh sách hóa đơn trên cổng thuế, bảng kê mua vào / bán ra MISA, sổ chi tiết 511. Mỗi trang tính thành một nguồn, tự chia Bán ra / Mua vào.</p>
-          <div className="mt-3 flex flex-wrap items-center gap-2">
+          <div
+            className={`mt-3 flex flex-wrap items-center justify-center gap-2 rounded-xl border-2 border-dashed p-5 ${dragging ? 'border-teal-500 bg-teal-50' : 'border-slate-300'}`}
+            onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(event) => { event.preventDefault(); setDragging(false); if (!busy) void pickedFromDrop(event.dataTransfer).then((picked) => load(picked.map((item) => item.file))); }}
+          >
+            <span className="text-sm text-slate-600">Kéo thả file Excel / CSV hoặc cả thư mục vào đây, hoặc</span>
             <label className={`button button-primary cursor-pointer ${busy ? 'pointer-events-none opacity-50' : ''}`}>
               {busy ? <span className="spinner" /> : <Upload size={15} />} Thêm file
               <input type="file" multiple accept=".xlsx,.xls,.csv" className="sr-only" onChange={(event) => { void load(Array.from(event.target.files || [])); event.target.value = ''; }} />
@@ -191,7 +193,7 @@ export function ComparePage({ onHome }: { onHome: () => void }) {
               <FolderUp size={15} /> Thêm thư mục
               <input type="file" multiple className="sr-only" {...{ webkitdirectory: '' }} onChange={(event) => { void load(Array.from(event.target.files || [])); event.target.value = ''; }} />
             </label>
-            {sources.length > 0 && <button className="button button-ghost" onClick={() => setSources([])} type="button">Xóa hết</button>}
+            {sources.length > 0 && <button className="button button-ghost" disabled={busy} onClick={() => void clearAll()} type="button"><Trash2 size={14} /> Xóa hết</button>}
           </div>
           {error && <div className="error-banner mt-3">{error}</div>}
           <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">

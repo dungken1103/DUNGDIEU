@@ -15,7 +15,6 @@ const RUNNER_HASH = '#/may-chay-hoa-don';
 
 let wanted = false;
 const listeners = new Set<() => void>();
-let closeHandler: (() => void) | null = null;
 
 function storedOn() {
   try { return localStorage.getItem(ON_KEY) === '1'; } catch { return false; }
@@ -31,22 +30,17 @@ export function RunnerHost() {
     return () => { listeners.delete(wake); };
   }, []);
   if (!isStaff || !active) return null;
-  return createPortal(<RunnerPanel onClose={() => closeHandler?.()} />, host);
+  return createPortal(<RunnerPanel />, host);
 }
 
 /** Chỗ hiện máy chạy trong tab Quản trị → Máy chạy hóa đơn. */
-export function RunnerSlot({ onClose }: { onClose: () => void }) {
+export function RunnerSlot() {
   const ref = useRef<HTMLDivElement>(null);
-  const latestClose = useRef(onClose);
-  latestClose.current = onClose; // onClose đổi mỗi lần vẽ lại → không gắn lại khung (gắn lại làm mất con trỏ đang gõ)
   useEffect(() => {
-    const close = () => latestClose.current();
-    closeHandler = close;
     if (!wanted) { wanted = true; listeners.forEach((wake) => wake()); }
     ref.current?.appendChild(host);
     return () => {
       host.remove(); // cất khung đi — máy chạy (React) vẫn sống trong khung đã cất
-      if (closeHandler === close) closeHandler = null;
     };
   }, []);
   return <div ref={ref} />;

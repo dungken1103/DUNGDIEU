@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, KeyRound, LogOut, Settings2 } from 'lucide-react';
+import { ChevronDown, KeyRound, LoaderCircle, LogOut, Settings2 } from 'lucide-react';
+import { useAuth } from '../../lib/core/auth';
 
 interface UserMenuProps {
   name: string;
@@ -14,6 +15,7 @@ interface UserMenuProps {
 /** Nút tài khoản ở góc phải header: gom Tài khoản / Trang quản trị / Đăng xuất; chức năng admin nằm ở trang quản trị riêng. */
 export function UserMenu({ name, email, isAdmin, isStaff, onAccount, onLogout }: UserMenuProps) {
   const [open, setOpen] = useState(false);
+  const { loggingOut } = useAuth();
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -37,9 +39,9 @@ export function UserMenu({ name, email, isAdmin, isStaff, onAccount, onLogout }:
 
   return (
     <div className="relative" ref={ref}>
-      <button className="user-chip" onClick={() => setOpen(!open)} aria-haspopup="menu" aria-expanded={open} title={email} type="button">
-        <span className="user-avatar">{(name || email).trim().charAt(0).toUpperCase()}</span>
-        <span className="max-w-40 truncate">{name || email}</span>
+      <button className="user-chip" disabled={loggingOut} onClick={() => setOpen(!open)} aria-haspopup="menu" aria-expanded={open} title={email} type="button">
+        <span className="user-avatar">{loggingOut ? <LoaderCircle size={14} className="animate-spin" /> : (name || email).trim().charAt(0).toUpperCase()}</span>
+        <span className="max-w-40 truncate" role={loggingOut ? 'status' : undefined}>{loggingOut ? 'Đang lưu, đăng xuất…' : name || email}</span>
         {isAdmin ? <span className="badge badge-info">Admin</span> : isStaff && <span className="badge badge-info">Quản lý</span>}
         <ChevronDown size={14} className="text-slate-400" />
       </button>

@@ -24,7 +24,7 @@ interface CompanyPanelProps {
   onImportItems: (file: File) => void;
   /** Lưu danh mục sửa trên bảng; trả về lỗi (chuỗi) nếu không lưu được. */
   onSaveList: (kind: ListKind, rows: Record<string, string>[]) => Promise<string>;
-  onSaveAliases: (aliases: NameAlias[]) => void;
+  onSaveAliases: (aliases: NameAlias[]) => Promise<string>;
   onSaveSettings: (settings: CompanySettings) => void;
   onOpenRules: () => void;
   /** Lưu lại danh sách quy tắc (dùng cho nút dọn quy tắc mặc định thừa). */
@@ -94,10 +94,6 @@ export function CompanyPanel({
     setToleranceDraft(String(valid));
     if (valid !== company.settings.sameDayAmountToleranceDays) onSaveSettings({ ...company.settings, sameDayAmountToleranceDays: valid });
   };
-  useEffect(() => {
-    if (!newName && suggestedName) setNewName(suggestedName);
-  }, [suggestedName, newName]);
-
   const newObjectCount = company ? [...company.customers, ...company.suppliers].filter((item) => item.isNew).length : 0;
 
   const catalogInput = (kind: ObjectKind, ref: React.RefObject<HTMLInputElement>) => (
@@ -158,7 +154,7 @@ export function CompanyPanel({
         <Building2 size={16} className="text-slate-400" />
         <SearchSelect
           className="min-w-72"
-          options={companies.map((item) => ({ value: item.id, label: item.name }))}
+          options={companies.map((item) => ({ value: item.id, label: item.name, hint: item.taxCode }))}
           value={company?.id || ''}
           onChange={(id) => id && onSelect(id)}
           placeholder="— Chọn công ty —"
@@ -171,7 +167,7 @@ export function CompanyPanel({
             <button className="button button-ghost" onClick={() => setCreating(false)} type="button">Hủy</button>
           </>
         ) : (
-          onCreate && <button className="button button-ghost" onClick={() => setCreating(true)} type="button"><Plus size={14} /> Công ty mới</button>
+          onCreate && <button className="button button-ghost" onClick={() => { setNewName(suggestedName); setCreating(true); }} type="button"><Plus size={14} /> Công ty mới</button>
         )}
       </div>
       {!onCreate && !companies.length && (
@@ -188,7 +184,7 @@ export function CompanyPanel({
           {/* ---- 1. Dữ liệu từ phần mềm kế toán ---- */}
           <div className="settings-group">
             <h3><span className="group-number">1</span>Danh mục & sổ xuất từ phần mềm kế toán</h3>
-            <p className="muted text-sm">Dùng để điền mã đối tượng và ghép hóa đơn. Nhập lại file mới sẽ thay danh sách cũ.</p>
+            <p className="muted text-sm">Dùng để điền mã đối tượng và ghép hóa đơn. Nhập lại file thì được hỏi: thêm vào hay thay danh sách cũ.</p>
             <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {importCard('Danh sách khách hàng', `${company.customers.length} khách hàng`, 'Đối tượng cho khoản thu.', () => customerInput.current?.click(), catalogInput('CUSTOMER', customerInput), undefined, 'customers')}
               {importCard('Danh sách nhà cung cấp', `${company.suppliers.length} nhà cung cấp`, 'Đối tượng cho khoản chi.', () => supplierInput.current?.click(), catalogInput('SUPPLIER', supplierInput), undefined, 'suppliers')}

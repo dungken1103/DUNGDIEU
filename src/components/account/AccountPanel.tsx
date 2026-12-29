@@ -2,11 +2,13 @@ import { useState, type FormEvent } from 'react';
 import { LogOut, X } from 'lucide-react';
 import { api, errorMessage } from '../../lib/core/api';
 import { ROLE_LABELS, useAuth } from '../../lib/core/auth';
+import { useEscape } from '../../lib/ui/useEscape';
 import { PasswordInput } from './PasswordInput';
 
 /** Tài khoản của tôi: đổi mật khẩu, đăng xuất các thiết bị khác. */
 export function AccountPanel({ onClose }: { onClose: () => void }) {
   const { user } = useAuth();
+  useEscape(onClose);
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [confirm, setConfirm] = useState('');

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Building2, CalendarRange, Trash2 } from 'lucide-react';
 import { api } from '../../lib/core/api';
-import type { InvoiceSessionInfo } from '../../lib/invoice/invoiceSessions';
+import type { InvoiceSessionInfo, InvoiceVersion } from '../../lib/invoice/invoiceSessions';
 import type { CompanySummary } from '../../types/transaction';
+import { RunInfo } from './RunInfo';
 import { SearchSelect } from '../common/SearchSelect';
 import { confirmDialog } from '../../lib/ui/confirm';
 
@@ -10,30 +11,30 @@ const formatDay = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
 
 /**
  * Chọn công ty + năm → phiên hóa đơn gom nhiều tháng. 12 ô T1–T12 chỉ để ĐẾM và BỎ tháng; bảng hóa đơn bên dưới là một
- * bảng chung của cả phiên. Admin đặt số ngày tự xóa phiên.
+ * bảng chung của cả phiên. Số ngày tự xóa phiên đặt ở "Cài đặt cho quản trị" cuối trang.
  */
 export function InvoiceSessionBar({
-  companyId, year, session, keepDays, isAdmin, busy, dropHint, onChange, onDropMonth, onDelete, onKeepDays,
+  companyId, year, session, keepDays, busy, dropHint, runs, onChange, onDropMonth, onDelete, onShowVersions,
 }: {
   companyId: string;
   year: number;
   session: InvoiceSessionInfo | null;
   keepDays: number;
-  isAdmin: boolean;
   busy: boolean;
+  /** Các lượt gần nhất của phiên, mới trước. */
+  runs: InvoiceVersion[];
   /** Chú thích thêm (trang kéo file: gỡ file không xóa hóa đơn đã gộp). */
   dropHint?: string;
   onChange: (companyId: string, year: number) => void;
   onDropMonth: (month: number) => void;
   onDelete: () => void;
-  onKeepDays: (days: number) => void;
+  /** Mở danh sách các bản đã lấy (nằm dưới bảng kết quả). */
+  onShowVersions: () => void;
 }) {
   const [companies, setCompanies] = useState<CompanySummary[]>([]);
-  const [days, setDays] = useState(String(keepDays));
   useEffect(() => {
     api.get<CompanySummary[]>('/companies').then(({ data }) => setCompanies(data)).catch(() => undefined);
   }, []);
-  useEffect(() => setDays(String(keepDays)), [keepDays]);
 
   const thisYear = new Date().getFullYear();
   // Năm nay và tối đa 30 năm trước; năm đã nhớ nằm ngoài khoảng đó vẫn được hiện để không mất lựa chọn.
@@ -72,7 +73,7 @@ export function InvoiceSessionBar({
       </div>
 
       {!companyId ? (
-        <p className="muted mt-3 text-sm">Chọn công ty để <b>lưu</b> và <b>gom nhiều tháng</b> (tháng 1, tháng 2… đến tháng 12) vào một bảng, tải một lần cho cả năm. Không chọn thì chạy như cũ, không lưu.</p>
+        <p className="muted mt-3 text-sm">Chọn công ty để <b>lưu</b> hóa đơn và <b>gom nhiều tháng</b> vào một bảng. Không chọn thì vẫn lấy được nhưng không lưu.</p>
       ) : (
         <>
           <div className="month-chips mt-4" aria-label="Số hóa đơn theo tháng">
@@ -89,32 +90,29 @@ export function InvoiceSessionBar({
               </div>
             ))}
           </div>
+          {session && runs.length > 0 && (
+            <div className="mt-4 text-sm" data-testid="recent-runs">
+              <div className="mb-1.5 font-semibold text-slate-600">Lượt chạy gần nhất</div>
+              <ul className="space-y-1.5">
+                {runs.map((run) => <li key={run.id} className="flex flex-wrap items-center gap-2"><RunInfo version={run} />{run.createdBy && <span className="text-slate-500">· {run.createdBy}</span>}</li>)}
+              </ul>
+            </div>
+          )}
           <div className="muted mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
             {session ? (
               <span>
-                Phiên có <b>{session.invoiceCount}</b> hóa đơn{session.otherYears ? ` (khác năm ${year}: ${session.otherYears})` : ''} — đồng bộ / kéo thêm tháng nào sẽ cộng vào bảng chung.
+                Phiên có <b>{session.invoiceCount}</b> hóa đơn{session.otherYears ? ` (khác năm ${year}: ${session.otherYears})` : ''}; lấy thêm tháng nào thì cộng vào bảng chung.
                 {' '}{session.starred
-                  ? <>Có <b>{session.starred}</b> bản gắn sao ⭐ — phiên <b>không tự xóa</b>.</>
-                  : <>Tự xóa sau <b>{keepDays}</b> ngày không sửa (hết hạn {formatDay(session.expiresAt)}) — gắn sao một bản để giữ.</>}
+                  ? <>Có <b>{session.starred}</b> bản gắn sao nên phiên <b>không tự xóa</b>.</>
+                  : <>Tự xóa ngày <b>{formatDay(session.expiresAt)}</b> nếu không sửa thêm; gắn sao một bản để giữ.</>}
               </span>
             ) : (
-              <span>Chưa có hóa đơn nào trong phiên năm {year}. Đồng bộ / kéo file tháng đầu tiên để bắt đầu. Phiên tự xóa sau <b>{keepDays}</b> ngày không sửa.</span>
+              <span>Chưa có hóa đơn nào của năm {year}. Phiên tự xóa sau <b>{keepDays}</b> ngày không sửa.</span>
             )}
+            {session && <button type="button" className="link-button" onClick={onShowVersions}>Xem tất cả các lượt đã lấy</button>}
             {dropHint && <span>{dropHint}</span>}
           </div>
         </>
-      )}
-
-      {isAdmin && (
-        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 text-xs text-slate-600">
-          Admin: tự xóa phiên hóa đơn sau
-          <input className="text-input w-20" type="number" min={1} max={365} value={days} onChange={(event) => setDays(event.target.value)} />
-          ngày không sửa — cả bản không gắn sao cũ hơn số ngày này (dọn lúc 11–12 giờ trưa; phiên có bản gắn sao không tự xóa)
-          <button className="button button-secondary" type="button" disabled={busy || Number(days) === keepDays || !(Number(days) >= 1 && Number(days) <= 365)}
-            onClick={() => onKeepDays(Math.floor(Number(days)))}>
-            Lưu
-          </button>
-        </div>
       )}
     </section>
   );

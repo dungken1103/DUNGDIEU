@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Building2, Plus, RotateCcw, Save, Search, Trash2, Undo2, X } from 'lucide-react';
+import { Plus, RotateCcw, Save, Search, Trash2, Undo2 } from 'lucide-react';
 import { api, errorMessage } from '../../lib/core/api';
 import { matchesSearch } from '../../lib/core/text';
 import { confirmDialog } from '../../lib/ui/confirm';
@@ -18,7 +18,7 @@ const shortDate = (iso?: string) => (iso ? new Date(iso).toLocaleDateString('vi-
  * Quản lý công ty (admin + quản lý): thêm, đổi tên, gắn / bỏ MST, xóa (vào thùng rác) và khôi phục.
  * MST không bắt buộc — để trống vẫn lưu được.
  */
-export function CompanyManagePanel({ onClose }: { onClose: () => void }) {
+export function CompanyManagePanel({ onPending }: { onPending: (count: number) => void }) {
   const [companies, setCompanies] = useState<CompanySummary[]>([]);
   const [trash, setTrash] = useState<TrashItem[]>([]);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
@@ -79,7 +79,9 @@ export function CompanyManagePanel({ onClose }: { onClose: () => void }) {
     const draft = drafts[company.id];
     return !!draft && (draft.name.trim() !== company.name || cleanTaxCode(draft.taxCode) !== (company.taxCode || ''));
   };
-  const edit = (company: CompanySummary, patch: Partial<Draft>) => setDrafts({ ...drafts, [company.id]: { ...draftOf(company), ...patch } });
+  const edit = (company: CompanySummary, patch: Partial<Draft>) => setDrafts((current) => ({
+    ...current, [company.id]: { ...(current[company.id] ?? { name: company.name, taxCode: company.taxCode || '' }), ...patch },
+  }));
   const dropDraft = (id: string) => setDrafts(({ [id]: _drop, ...rest }) => rest);
 
   const create = () => run('new', async () => {
@@ -124,22 +126,16 @@ Công ty được chuyển vào thùng rác ở cuối bảng này, khôi phục
 
   const shown = companies.filter((company) => matchesSearch(query, company.name, company.taxCode));
   const pendingCount = companies.filter(isDirty).length;
+  useEffect(() => onPending(pendingCount), [onPending, pendingCount]);
   const noTaxCount = companies.filter((company) => !company.taxCode).length;
 
   return (
     <div className="admin-embed" role="dialog" aria-modal="true">
       <section className="card panel-modal">
-        <div className="section-heading">
-          <div>
-            <p className="eyebrow">QUẢN TRỊ</p>
-            <h2><Building2 className="mr-2 inline text-slate-400" size={18} />Công ty {pendingCount > 0 && <span className="badge badge-warn">{pendingCount} chưa lưu</span>}</h2>
-            <p className="muted mt-1">
-              Thêm, đổi tên, gắn MST, xóa công ty. MST không bắt buộc (để trống vẫn lưu được); có MST thì lúc đồng bộ hóa đơn sẽ kiểm tra đúng công ty.
+        <p className="muted text-sm">
+              MST không bắt buộc (để trống vẫn lưu được); có MST thì lúc đồng bộ hóa đơn sẽ kiểm tra đúng công ty.
               Xóa = chuyển vào thùng rác, khôi phục được.
-            </p>
-          </div>
-          <button className="icon-button" onClick={onClose} aria-label="Đóng" type="button"><X size={18} /></button>
-        </div>
+        </p>
 
         {error && <div className="error-banner mt-3" role="alert">{error}</div>}
         {notice && <div className="notice-banner mt-3" role="status">{notice}</div>}
@@ -162,13 +158,14 @@ Công ty được chuyển vào thùng rác ở cuối bảng này, khôi phục
 
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <SearchInput className="w-full sm:w-96" value={query} onChange={setQuery} placeholder="Tìm theo tên, MST…" count={shown.length} total={companies.length} />
+          {pendingCount > 0 && <span className="badge badge-warn">{pendingCount} công ty chưa lưu</span>}
           {noTaxCount > 0 && <span className="muted text-xs">{noTaxCount} công ty chưa gắn MST</span>}
         </div>
 
         <div className="table-scroll mt-3">
-          <SheetTable sheet="company-manage" className="transaction-table">
+          <SheetTable sheet="company-manage" className="transaction-table actions-table admin-table">
             <thead>
-              <tr><th className="w-12">STT</th><th className="min-w-[24rem]">Tên công ty</th><th className="w-56">MST</th><th>Ngày tạo</th><th>Khách hàng / NCC</th><th /></tr>
+              <tr><th className="w-12">STT</th><th className="min-w-[13rem]">Tên công ty</th><th className="w-40">MST</th><th>Ngày tạo</th><th title="Số khách hàng / nhà cung cấp trong danh mục">KH / NCC</th><th /></tr>
             </thead>
             <tbody>
               {shown.map((company, index) => {
@@ -181,8 +178,8 @@ Công ty được chuyển vào thùng rác ở cuối bảng này, khôi phục
                     <td><input className="text-input h-8 w-full" value={draft.name} disabled={locked} onChange={(event) => edit(company, { name: event.target.value })} /></td>
                     <td>
                       <span className="flex gap-1">
-                        <input className="text-input h-8 w-36" value={draft.taxCode} disabled={locked} placeholder="Chưa gắn" onChange={(event) => edit(company, { taxCode: event.target.value })} />
-                        <button className="icon-button h-8" title="Tra tên theo MST rồi điền vào ô tên" disabled={locked || !draft.taxCode.trim()} onClick={async () => { const name = await lookupName(draft.taxCode); if (name) edit(company, { name, taxCode: draft.taxCode }); }} type="button"><Search size={14} /></button>
+                        <input className="text-input h-8 w-28 px-2" value={draft.taxCode} disabled={locked} placeholder="Chưa gắn" onChange={(event) => edit(company, { taxCode: event.target.value })} />
+                        <button className="icon-button h-8" title="Tra tên theo MST rồi điền vào ô tên" disabled={locked || !draft.taxCode.trim()} onClick={async () => { const name = await lookupName(draft.taxCode); if (name) edit(company, { name }); }} type="button"><Search size={14} /></button>
                       </span>
                     </td>
                     <td className="whitespace-nowrap text-xs">{shortDate(company.createdAt)}</td>

@@ -11,7 +11,8 @@ const toRow = (alias: NameAlias): Row => ({ key: rowKey(), id: alias.id, keyword
 const emptyRow = (): Row => ({ key: rowKey(), id: '', keyword: '', name: '', direction: '' });
 
 /** Bảng viết tắt dạng dòng: mỗi dòng một bộ từ khóa (ngăn bằng "|" nghĩa là HOẶC) → tên khách hàng / nhà cung cấp. */
-export function AliasEditor({ company, busy, onSave, onClose }: { company: Company; busy: boolean; onSave: (aliases: NameAlias[]) => void; onClose: () => void }) {
+export function AliasEditor({ company, busy, onSave, onClose }: { company: Company; busy: boolean; onSave: (aliases: NameAlias[]) => Promise<string>; onClose: () => void }) {
+  const [error, setError] = useState('');
   const [rows, setRows] = useState<Row[]>(() => (company.aliases.length ? company.aliases.map(toRow) : [emptyRow()]));
 
   const names = useMemo(
@@ -26,8 +27,10 @@ export function AliasEditor({ company, busy, onSave, onClose }: { company: Compa
   /** Dòng chỉ có một nửa (có từ khóa mà chưa có tên, hoặc ngược lại) sẽ không được lưu → báo trước. */
   const incomplete = rows.filter((row) => !!row.keyword.trim() !== !!row.name.trim()).length;
 
-  const save = () => {
-    onSave(
+  /** Lưu được mới đóng; lỗi thì giữ nguyên bảng đang sửa và báo ngay cạnh nút. */
+  const save = async () => {
+    setError('');
+    const failed = await onSave(
       rows
         .map((row) => ({
           id: row.id,
@@ -37,7 +40,8 @@ export function AliasEditor({ company, busy, onSave, onClose }: { company: Compa
         }))
         .filter((row) => row.keyword && row.name),
     );
-    onClose();
+    if (failed) setError(failed);
+    else onClose();
   };
 
   return (
@@ -93,9 +97,10 @@ export function AliasEditor({ company, busy, onSave, onClose }: { company: Compa
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <button className="button button-ghost" onClick={add} type="button"><Plus size={14} /> Thêm dòng</button>
         {incomplete > 0 && <span className="text-xs text-amber-700">{incomplete} dòng thiếu từ khóa hoặc tên sẽ không được lưu.</span>}
+        {error && <span className="text-xs font-semibold text-rose-700" role="alert">Chưa lưu được: {error}</span>}
         <div className="ml-auto flex gap-2">
           <button className="button button-ghost" onClick={onClose} type="button">Hủy</button>
-          <button className="button button-primary" onClick={save} disabled={busy} type="button">Lưu</button>
+          <button className="button button-primary" onClick={() => void save()} disabled={busy} type="button">Lưu</button>
         </div>
       </div>
     </div>

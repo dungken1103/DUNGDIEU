@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { KeyRound, LogOut, Pencil, ShieldCheck, Trash2, UserPlus, X } from 'lucide-react';
+import { KeyRound, LogOut, Pencil, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
+import { confirmDialog } from '../../lib/ui/confirm';
 import { api, errorMessage } from '../../lib/core/api';
 import { ROLE_LABELS, useAuth, type User, type UserRole, type UserStatus } from '../../lib/core/auth';
 import { PasswordInput } from '../account/PasswordInput';
@@ -21,7 +22,7 @@ type RowAction = { id: number; kind: 'rename' | 'password' | 'delete'; value: st
 const PASSWORD_HINT = 'Ít nhất 8 ký tự, có cả chữ và số.';
 
 /** Admin: tạo tài khoản, duyệt, khóa / mở khóa, phân quyền, đổi tên, đặt lại mật khẩu, buộc đăng xuất, xóa. */
-export function UsersPanel({ onClose }: { onClose: () => void }) {
+export function UsersPanel() {
   const { user: me } = useAuth();
   const [users, setUsers] = useState<User[]>([]);
   const [query, setQuery] = useState('');
@@ -74,6 +75,14 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
   const update = (id: number, patch: { role?: UserRole; status?: UserStatus; name?: string }) =>
     run(() => api.patch<User[]>(`/auth/users/${id}`, patch), 'Không cập nhật được người dùng.');
 
+  const changeRole = async (user: User, role: UserRole) => {
+    if (role === 'ADMIN' && !(await confirmDialog({ title: 'Đổi thành Quản trị viên', message: `Cho ${user.name || user.email} làm Quản trị viên?\n\nNgười này sẽ thấy mọi công ty và sửa / xóa được mọi tài khoản, API key, cài đặt.`, confirmText: 'Đổi quyền' }))) return;
+    await update(user.id, { role });
+  };
+  const disable = async (user: User) => {
+    if (await confirmDialog({ title: 'Khóa tài khoản', message: `Khóa ${user.name || user.email}? Người này bị đăng xuất ngay và không vào được web cho tới khi mở khóa.`, confirmText: 'Khóa', danger: true })) await update(user.id, { status: 'DISABLED' });
+  };
+
   const create = async (event: FormEvent) => {
     event.preventDefault();
     const ok = await run(() => api.post<User[]>('/auth/users', draft), 'Không tạo được tài khoản.', `Đã tạo tài khoản ${draft.email}.`);
@@ -84,7 +93,7 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
   };
 
   const confirmAction = () => {
-    if (!action) return;
+    if (!action || busy || (action.kind !== 'delete' && !action.value.trim())) return;
     const target = users.find((item) => item.id === action.id);
     if (action.kind === 'rename') void update(action.id, { name: action.value });
     if (action.kind === 'password') {
@@ -99,17 +108,15 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
   return (
     <div className="admin-embed" role="dialog" aria-modal="true">
       <section className="card panel-modal">
-        <div className="section-heading">
+        <div className="flex items-start justify-between gap-4">
           <div>
-            <p className="eyebrow">QUẢN TRỊ</p>
-            <h2>Người dùng {pending > 0 && <span className="badge badge-warn">{pending} chờ duyệt</span>}</h2>
-            <p className="muted mt-1">
+            {pending > 0 && <span className="badge badge-warn mb-1 inline-block">{pending} tài khoản chờ duyệt</span>}
+            <p className="muted text-sm">
               Tài khoản tự đăng ký phải được duyệt mới dùng được. Khóa, đặt lại mật khẩu hoặc buộc đăng xuất sẽ đăng xuất người đó khỏi mọi thiết bị ngay.
             </p>
           </div>
           <div className="flex flex-none items-center gap-2">
-            <button className="button button-primary whitespace-nowrap" onClick={() => setCreating(!creating)} type="button"><UserPlus size={14} /> Tạo tài khoản</button>
-            <button className="icon-button" onClick={onClose} aria-label="Đóng" type="button"><X size={18} /></button>
+            <button className="button button-primary whitespace-nowrap" onClick={() => setCreating(!creating)} type="button">{creating ? 'Đóng' : <><UserPlus size={14} /> Tạo tài khoản</>}</button>
           </div>
         </div>
 
@@ -137,9 +144,9 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
         )}
         <ExcelFilterStatus state={excel} shown={shownUsers.length} total={searchedUsers.length} />
         <div className="table-scroll mt-4">
-          <SheetTable sheet="users" className="transaction-table users-table">
+          <SheetTable sheet="users" className="transaction-table users-table admin-table">
             <thead>
-              <tr><th>Email</th><th>Họ tên</th><th>Đăng nhập bằng</th><th>Quyền</th><th>Trạng thái</th><th title="Số thiết bị đang đăng nhập">Thiết bị</th><th>Đăng nhập cuối</th><th /></tr>
+              <tr><th>Email</th><th>Họ tên</th><th title="Cách đăng nhập">Cách vào</th><th>Quyền</th><th>Trạng thái</th><th title="Số thiết bị đang đăng nhập">Thiết bị</th><th>Đăng nhập cuối</th><th /></tr>
               <tr>
                 {['email', 'name', 'method', 'role', 'status', 'sessions', 'lastLogin', ''].map((name, index) => (
                   <ExcelFilterCell key={index} name={name || undefined} rows={searchedUsers} state={excel} />
@@ -162,7 +169,7 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
                     <td>{user.name}</td>
                     <td className="text-xs">{[user.hasPassword && 'Mật khẩu', user.hasGoogle && 'Google'].filter(Boolean).join(', ')}</td>
                     <td>
-                      <select className="cell-select" value={user.role} disabled={busy || locked} onChange={(event) => void update(user.id, { role: event.target.value as UserRole })}>
+                      <select className="cell-select" value={user.role} disabled={busy || locked} onChange={(event) => void changeRole(user, event.target.value as UserRole)}>
                         <option value="USER">Người dùng</option>
                         <option value="MANAGER">Quản lý</option>
                         <option value="ADMIN">Quản trị viên</option>
@@ -175,7 +182,7 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
                       {editing ? (
                         <div className="flex items-center gap-1">
                           {editing.kind === 'delete' ? (
-                            <span className="text-xs text-rose-700">Xóa vĩnh viễn {user.email}?</span>
+                            <span className="max-w-40 whitespace-normal text-xs text-rose-700">Xóa vĩnh viễn {user.email}?</span>
                           ) : editing.kind === 'password' ? (
                             <PasswordInput
                               className="text-input w-44"
@@ -211,7 +218,7 @@ export function UsersPanel({ onClose }: { onClose: () => void }) {
                             </button>
                           )}
                           {!locked && user.status !== 'DISABLED' && (
-                            <button className="button button-ghost" disabled={busy} onClick={() => void update(user.id, { status: 'DISABLED' })} type="button">Khóa</button>
+                            <button className="button button-ghost" disabled={busy} onClick={() => void disable(user)} type="button">Khóa</button>
                           )}
                           <button className="icon-button" disabled={busy} onClick={() => setAction({ id: user.id, kind: 'rename', value: user.name })} title="Đổi tên" type="button"><Pencil size={15} /></button>
                           {!locked && (

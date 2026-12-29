@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Cloud, CloudOff, FolderOpen, History, LoaderCircle, Save, Trash2 } from 'lucide-react';
+import { AlertTriangle, FolderOpen, History, Trash2 } from 'lucide-react';
 import { api, errorMessage } from '../../lib/core/api';
 import { matchesSearch } from '../../lib/core/text';
 import { SearchInput } from '../common/SearchInput';
@@ -47,8 +47,6 @@ interface CurrentSession {
 
 interface SessionsPanelProps {
   current: CurrentSession | null;
-  saveState: SaveState;
-  savedAt: Date | null;
   /** Lưu ý sẽ được lưu kèm phiên hiện tại. */
   issues: SessionIssue[];
   /** Đổi khi phiên hiện tại được lưu → tải lại danh sách. */
@@ -56,7 +54,6 @@ interface SessionsPanelProps {
   opening: boolean;
   onOpen: (id: string) => void;
   onChange: (patch: Partial<CurrentSession>) => void;
-  onSaveNow: () => void;
   onDeleted: (id: string) => void;
   /** Công ty đang chọn: chỉ hiện bản lưu của công ty này (null = chưa chọn → hiện tất cả). */
   companyId: string | null;
@@ -67,10 +64,11 @@ interface SessionsPanelProps {
 const formatTime = (value: string | Date) => new Date(value).toLocaleString('vi-VN', { dateStyle: 'short', timeStyle: 'short' });
 
 /** Phiên làm việc đã lưu của chính tài khoản + ghi chú / lưu ý cần sửa của phiên đang mở. */
-export function SessionsPanel({ current, saveState, savedAt, issues, refreshKey, opening, onOpen, onChange, onSaveNow, onDeleted, companyId, companyNames }: SessionsPanelProps) {
+export function SessionsPanel({ current, issues, refreshKey, opening, onOpen, onChange, onDeleted, companyId, companyNames }: SessionsPanelProps) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   /** Xem cả bản lưu của công ty khác / chưa gán công ty. */
@@ -89,6 +87,8 @@ export function SessionsPanel({ current, saveState, savedAt, issues, refreshKey,
   useEffect(() => void load(), [load, refreshKey]);
 
   const remove = async (id: string) => {
+    if (deleting) return;
+    setDeleting(true);
     try {
       await api.delete(`/sessions/${id}`);
       setConfirmDelete(null);
@@ -96,6 +96,8 @@ export function SessionsPanel({ current, saveState, savedAt, issues, refreshKey,
       await load();
     } catch (requestError) {
       setError(await errorMessage(requestError, 'Không xóa được phiên.'));
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -114,28 +116,19 @@ export function SessionsPanel({ current, saveState, savedAt, issues, refreshKey,
       <div className="section-heading">
         <div>
           <p className="eyebrow">PHIÊN LÀM VIỆC</p>
-          <h2><History className="mr-2 inline text-slate-400" size={17} />Đã lưu của bạn</h2>
-          <p className="muted mt-1">Tự lưu ngay khi AI đọc xong, sau đó cứ 5 giây tự lưu nếu có chỉnh sửa (hoặc bấm "Lưu ngay"). Lưu kèm ghi chú và các lỗi / lưu ý cần sửa. Chỉ tài khoản của bạn thấy các phiên này.</p>
+          <h2><History className="mr-2 inline text-slate-400" size={17} />Các bản đã lưu của bạn</h2>
+          <p className="muted mt-1">Bấm <b>Mở</b> để làm tiếp. Bản đang làm được tự lưu vài giây sau mỗi lần sửa (trạng thái lưu ở đầu trang), kèm ghi chú và các lỗi cần sửa. Chỉ tài khoản của bạn thấy.</p>
         </div>
       </div>
 
       {current && (
         <div className="session-current mt-4">
-          <div className="flex flex-wrap items-center gap-2">
             <input
-              className="text-input min-w-64 flex-1 font-semibold"
+              className="text-input w-full font-semibold"
               value={current.name}
               onChange={(event) => onChange({ name: event.target.value })}
               aria-label="Tên phiên"
             />
-            <button className="button button-primary" disabled={saveState === 'saving'} onClick={onSaveNow} type="button"><Save size={14} /> Lưu ngay</button>
-            <span className="session-save-state">
-              {saveState === 'saving' ? <><LoaderCircle size={14} className="animate-spin" /> Đang lưu…</>
-                : saveState === 'pending' ? <><LoaderCircle size={14} /> Có thay đổi — tự lưu sau vài giây</>
-                : saveState === 'error' ? <><CloudOff size={14} className="text-rose-600" /> Chưa lưu được</>
-                  : savedAt ? <><Cloud size={14} className="text-emerald-600" /> Đã lưu {formatTime(savedAt)}</> : null}
-            </span>
-          </div>
           <textarea
             className="text-input mt-2 min-h-16 w-full py-2"
             value={current.note}
@@ -196,8 +189,8 @@ export function SessionsPanel({ current, saveState, savedAt, issues, refreshKey,
                 )}
                 {confirmDelete === session.id ? (
                   <>
-                    <button className="button button-ghost text-rose-700" onClick={() => void remove(session.id)} type="button">Xác nhận xóa</button>
-                    <button className="button button-ghost" onClick={() => setConfirmDelete(null)} type="button">Hủy</button>
+                    <button className="button button-ghost text-rose-700" disabled={deleting} onClick={() => void remove(session.id)} type="button">{deleting ? 'Đang xóa…' : 'Xác nhận xóa'}</button>
+                    <button className="button button-ghost" disabled={deleting} onClick={() => setConfirmDelete(null)} type="button">Hủy</button>
                   </>
                 ) : (
                   <button className="icon-button danger-icon" onClick={() => setConfirmDelete(session.id)} title="Xóa phiên" type="button"><Trash2 size={15} /></button>

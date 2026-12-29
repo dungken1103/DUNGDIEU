@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { RotateCcw, Save, ShieldCheck, X } from 'lucide-react';
+import { RotateCcw, Save } from 'lucide-react';
 import { api, errorMessage } from '../../lib/core/api';
 import { ROLE_LABELS, type User } from '../../lib/core/auth';
 import { matchesSearch } from '../../lib/core/text';
@@ -18,7 +18,7 @@ const STATUS_LABELS: Record<User['status'], string> = { ACTIVE: 'Hoạt động'
  * Phân quyền công ty (admin + quản lý): mỗi tài khoản người dùng chỉ thấy và làm việc với các công ty được phân.
  * Admin và quản lý luôn thấy mọi công ty.
  */
-export function CompanyAccessPanel({ onClose }: { onClose: () => void }) {
+export function CompanyAccessPanel({ onPending }: { onPending: (count: number) => void }) {
   const [users, setUsers] = useState<AccessUser[]>([]);
   const [companies, setCompanies] = useState<CompanySummary[]>([]);
   // Bản đang sửa của từng tài khoản (chưa lưu).
@@ -76,36 +76,31 @@ export function CompanyAccessPanel({ onClose }: { onClose: () => void }) {
   };
 
   const pendingCount = users.filter(isDirty).length;
+  useEffect(() => onPending(pendingCount), [onPending, pendingCount]);
 
   return (
     <div className="admin-embed" role="dialog" aria-modal="true">
       <section className="card panel-modal">
-        <div className="section-heading">
-          <div>
-            <p className="eyebrow">QUẢN TRỊ</p>
-            <h2><ShieldCheck className="mr-2 inline text-slate-400" size={18} />Phân quyền công ty {pendingCount > 0 && <span className="badge badge-warn">{pendingCount} chưa lưu</span>}</h2>
-            <p className="muted mt-1">
+        <p className="muted text-sm">
               Tài khoản <b>Người dùng</b> chỉ thấy và làm việc với các công ty được phân ở đây. <b>Quản trị viên</b> và <b>Quản lý</b> luôn thấy mọi công ty.
               Đổi quyền tài khoản ở mục Người dùng (chỉ quản trị viên).
-            </p>
-          </div>
-          <button className="icon-button" onClick={onClose} aria-label="Đóng" type="button"><X size={18} /></button>
-        </div>
+        </p>
 
         {error && <div className="error-banner mt-3" role="alert">{error}</div>}
         {notice && <div className="notice-banner mt-3" role="status">{notice}</div>}
 
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <SearchInput className="w-full sm:w-96" value={query} onChange={setQuery} placeholder="Tìm theo tên, email, công ty…" count={shown.length} total={users.length} />
+          {pendingCount > 0 && <span className="badge badge-warn">{pendingCount} tài khoản chưa lưu</span>}
           <ExcelFilterStatus state={excel} shown={shown.length} total={searched.length} />
         </div>
 
         <div className="table-scroll mt-4">
           {/* Chừa chỗ cho danh sách chọn công ty của các dòng cuối. */}
           <div className="pb-72">
-          <SheetTable sheet="company-access" className="transaction-table">
+          <SheetTable sheet="company-access" className="transaction-table actions-table admin-table">
             <thead>
-              <tr><th>Họ tên</th><th>Email</th><th>Quyền</th><th>Trạng thái</th><th className="min-w-[28rem]">Công ty được phân</th><th>Số công ty</th><th /></tr>
+              <tr><th>Họ tên</th><th>Email</th><th>Quyền</th><th>Trạng thái</th><th className="min-w-[13rem]">Công ty được phân</th><th>Số công ty</th><th /></tr>
               <tr>
                 {['name', 'email', 'role', 'status', 'companies', 'count', ''].map((name, index) => (
                   <ExcelFilterCell key={index} name={name || undefined} rows={searched} state={excel} />
@@ -116,7 +111,7 @@ export function CompanyAccessPanel({ onClose }: { onClose: () => void }) {
               {shown.map((user) => (
                 <tr key={user.id} className={isDirty(user) ? 'bg-amber-50' : ''}>
                   <td className="font-medium text-slate-700">{user.name}</td>
-                  <td className="text-xs">{user.email}</td>
+                  <td className="break-words text-xs">{user.email}</td>
                   <td><span className={`badge ${user.role === 'USER' ? 'badge-neutral' : 'badge-info'}`}>{ROLE_LABELS[user.role] || user.role}</span></td>
                   <td className="text-xs">{STATUS_LABELS[user.status]}</td>
                   <td>
@@ -124,7 +119,7 @@ export function CompanyAccessPanel({ onClose }: { onClose: () => void }) {
                       <MultiSelect
                         options={options}
                         value={selectedOf(user)}
-                        onChange={(next) => setDrafts({ ...drafts, [user.id]: next })}
+                        onChange={(next) => setDrafts((current) => ({ ...current, [user.id]: next }))}
                         placeholder="Chưa được phân công ty nào — gõ tên để chọn…"
                         disabled={busyId === user.id}
                       />

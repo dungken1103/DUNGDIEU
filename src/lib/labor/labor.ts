@@ -133,6 +133,29 @@ export async function expandFiles(files: File[]): Promise<{ images: LaborImage[]
 }
 
 /**
+ * Bảng người dùng đã sửa tay (sửa ô, gộp, bỏ, chèn dòng) + ảnh vừa đọc thêm: giữ nguyên bảng, chỉ ghép thêm.
+ * Người mới trùng số giấy tờ, hoặc trùng họ tên đặt trên tên ảnh, với đúng một dòng đang có → gộp vào dòng đó (ô đã có chữ giữ nguyên);
+ * không thì thêm xuống cuối.
+ */
+export function appendPeople(current: LaborPerson[], fresh: LaborPerson[], images: LaborImage[], sides: Map<string, CardSide>): LaborPerson[] {
+  const nameByImage = new Map(images.map((image) => [image.id, image.cardName ? plainKey(image.cardName) : '']));
+  const cardNames = (person: LaborPerson) => person.imageIds.map((id) => nameByImage.get(id)).filter((name): name is string => !!name);
+  const next = [...current];
+  for (const person of fresh) {
+    const number = person.idNumber.replace(/\D/g, '');
+    const names = cardNames(person);
+    let at = number ? next.findIndex((row) => row.idNumber.replace(/\D/g, '') === number) : -1;
+    if (at < 0 && names.length) {
+      const same = next.filter((row) => cardNames(row).some((name) => names.includes(name)) && !(number && row.idNumber));
+      if (same.length === 1) at = next.indexOf(same[0]);
+    }
+    if (at >= 0) next[at] = mergePeople([next[at], person], sides);
+    else next.push(person);
+  }
+  return next;
+}
+
+/**
  * Gộp tay nhiều dòng thành một người (tool tách nhầm mặt trước / mặt sau của cùng một người thành hai dòng).
  * Mỗi ô lấy giá trị có sẵn theo thứ tự dòng; các dòng ghi khác nhau thì giữ giá trị dòng trên và tô vàng để kiểm tra.
  */

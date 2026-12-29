@@ -1,5 +1,6 @@
 import { X } from 'lucide-react';
 import type { UploadFile } from './UploadZone';
+import { useEscape } from '../../lib/ui/useEscape';
 
 interface ImagePreviewModalProps {
   file?: UploadFile;
@@ -8,6 +9,7 @@ interface ImagePreviewModalProps {
 }
 
 export function ImagePreviewModal({ file, page, onClose }: ImagePreviewModalProps) {
+  useEscape(onClose, !!file);
   if (!file) return null;
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>

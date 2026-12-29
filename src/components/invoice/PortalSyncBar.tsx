@@ -4,18 +4,30 @@ import { PasswordInput } from '../account/PasswordInput';
 import { useAuth } from '../../lib/core/auth';
 import { ExtensionInstall } from './ExtensionInstall';
 import { isNewer } from '../../lib/core/extensions';
-import { rowTallyKey, skipTallyKey, tallySync } from '../../lib/invoice/syncTally';
-import { SYNC_LIMITS, createBatchBreaker, createProgressWatch, isCutWarning, isNoRetry, isStall, nextRunStep, raceStop, retryPlan, withTimeout } from '../../lib/invoice/syncGuard';
+import { rowTallyKey, skipTallyKey, tallySync, tallyText } from '../../lib/invoice/syncTally';
+import { SYNC_LIMITS, createBatchBreaker, createProgressWatch, isCutWarning, isNoRetry, isStall, nextRunStep, raceStop, retryPlan, sendWithResend, withTimeout } from '../../lib/invoice/syncGuard';
 
 /** Bản tiện ích đồng bộ đầu tiên biết tự cập nhật theo web: máy còn bản cũ hơn phải cài lại 1 lần. */
 const SELF_UPDATING_SINCE = '0.14.0';
 import { DateInput } from '../common/DateInput';
+import type { MissingRange, RunMissing } from '../../lib/invoice/missing';
+import { FetchChoice, RunButtons, type DetailMode } from './FetchChoice';
+import { PeriodButtons } from './PeriodButtons';
+import { copyText } from '../../lib/ui/copyText';
+import { isoDay as isoDate, monthEndOf } from '../../lib/invoice/periods';
+import { kindsText } from '../../lib/invoice/syncRun';
+import { useLoginTaxCode } from '../../lib/invoice/useLoginTaxCode';
+import { saveRunOwner } from '../../lib/invoice/syncRun';
+
+/** Bản tiện ích đầu tiên biết chế độ chỉ tải danh sách tổng hợp (bản cũ hơn sẽ tải XML từng hóa đơn). */
+const LIST_MODE_SINCE = '0.20.24';
+export type FetchMode = DetailMode | 'list';
 
 type Kind = 'purchase' | 'sold';
 export type Mode = Kind | 'both';
 /** Lệnh tự chạy (máy chạy trên máy chủ): đổi key là chạy lượt mới với các thông số này. */
-/** fetchMode: máy chạy hóa đơn lấy bằng tải XML (mặc định) hay chỉ xem chi tiết — admin chuyển ở trang Máy chạy hóa đơn. */
-export type AutoJob = { key: string; username: string; password: string; from: string; to: string; mode: Mode; check: string; fetchMode?: 'xml' | 'detail' };
+/** fetchMode: tải XML / chỉ xem chi tiết / chỉ tải tổng hợp — người đẩy chọn cho từng lượt. */
+export type AutoJob = { key: string; username: string; password: string; from: string; to: string; mode: Mode; check: string; fetchMode?: FetchMode };
 export interface SyncedXml { name: string; base64: string }
 export interface SyncedList {
   kind: Kind; rows: Record<string, unknown>[]; xmls: SyncedXml[]; failed: string[]; /** Hóa đơn cổng báo rõ là không có XML (không phải lỗi). */ noXml?: string[]; details?: Record<string, unknown>; warnings?: string[];
@@ -32,22 +44,9 @@ const CHECKS = [
   ['8', 'Cục Thuế đã nhận hóa đơn có mã khởi tạo từ máy tính tiền'],
 ] as const;
 export const SHOW_KEY = 'soSach.showPortalWindow';
-const pad = (n: number) => String(n).padStart(2, '0');
-const isoDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const dmy = (iso: string) => iso.split('-').reverse().join('/');
 /** 2026-01-31 → "ngày 31 tháng 1 năm 2026" (không phụ thuộc ngôn ngữ máy). */
 const longDate = (iso: string) => { const [y, m, d] = iso.split('-').map(Number); return `ngày ${d} tháng ${m} năm ${y}`; };
-/** Chép chữ: web chạy http://IP (không phải https) thì không có navigator.clipboard → dùng cách cũ. */
-function copyText(text: string) {
-  if (navigator.clipboard && window.isSecureContext) { void navigator.clipboard.writeText(text); return; }
-  const area = document.createElement('textarea');
-  area.value = text;
-  area.style.cssText = 'position:fixed;left:-9999px';
-  document.body.appendChild(area);
-  area.select();
-  document.execCommand('copy');
-  area.remove();
-}
 /**
  * Tiến độ 1 lượt (mua vào hoặc bán ra) đoán từ dòng tiến độ tiện ích gửi về: [0..1, chữ ngắn cho người dùng].
  * Tải XML chiếm phần lớn thời gian → tính theo "Trang p/P · hóa đơn i/n" của bộ xuất XML.
@@ -62,6 +61,8 @@ function stageOf(text: string): [number, string] | null {
     const done = (page - 1 + (i - 1) / Math.max(n, 1)) / Math.max(pages, 1);
     return [0.25 + 0.7 * done, `Đang tải hóa đơn ${i}/${n}${pages > 1 ? ` (trang ${page}/${pages})` : ''}…`];
   }
+  const listing = /Danh sách: trang (\d+)\/(\d+) — ([\d/]+) hóa đơn/.exec(text);
+  if (listing) return [0.25 + 0.7 * Math.min(1, Number(listing[1]) / Math.max(1, Number(listing[2]))), `Đang tải danh sách: ${listing[3]} hóa đơn (trang ${listing[1]}/${listing[2]})…`];
   const retry = /Thử lại lượt (\d+)[^\d]*(?:còn )?(\d+) hóa đơn/.exec(text);
   if (retry) return [0.95, `Đang chạy lại ${retry[2]} hóa đơn bị lỗi (lượt ${retry[1]}) — bấm Dừng nếu không muốn chờ…`];
   const steps: [RegExp, number, string][] = [
@@ -192,6 +193,8 @@ const readUser = () => { try { return localStorage.getItem(USER_KEY) || ''; } ca
  * của nhau, lệnh Dừng / release của thanh này đóng cửa sổ cổng của thanh kia.
  */
 let activeBar: object | null = null;
+/** Lượt gần nhất trên trang là của ai: tin đến muộn (lượt vừa hết / vừa Dừng) không được rơi sang thanh loại kia. */
+let lastOwner: 'runner' | 'page' | null = null;
 /** Có thanh đồng bộ nào trên trang đang chạy (kể cả đang chuẩn bị chạy) không. */
 export const isSyncBusy = () => activeBar !== null;
 
@@ -201,23 +204,26 @@ export const isSyncBusy = () => activeBar !== null;
  * gửi danh sách về. Mật khẩu KHÔNG lưu: gõ mỗi lần, chuyển cho tiện ích rồi xóa khỏi ô.
  */
 /** Kết quả một lượt đồng bộ: range / fetchMode có khi lượt đã thật sự chạy (để ghi vào bản của phiên). */
-export interface SyncOutcome { ok: boolean; message: string; range?: string; fetchMode?: 'xml' | 'detail' }
+export interface SyncOutcome { ok: boolean; message: string; range?: string; /** Ngày ISO của lượt. */ from?: string; to?: string; fetchMode?: FetchMode; /** Khoảng ngày / hóa đơn chưa lấy được. */ missing?: RunMissing }
 
-export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspect, inspectKey, getSkip, auto, onFinished, onLine, onLogLine, stopKey }: { /** Máy chạy: tự điền + tự bấm Đồng bộ. */ auto?: AutoJob | null; /** Máy chạy: đổi số này = bấm Dừng. */ stopKey?: number; /** Lượt chạy xong (được / lỗi). */ onFinished?: (result: SyncOutcome) => void; /** Mỗi dòng tiến độ của tiện ích. */ onLine?: (text: string) => void; /** Mỗi dòng nhật ký thanh này hiện (tiến độ, lỗi, kết quả — có số cửa sổ) — để lưu nhật ký lượt. */ onLogLine?: (text: string) => void; onSynced: (lists: SyncedList[], range: string) => Promise<void>; onStart?: () => void; onPartial?: (list: SyncedList) => void; /** Kiểm tra trước khi chạy (vd. MST có khớp công ty): trả về lời báo lỗi, hoặc null nếu cho chạy. */ beforeStart?: (username: string) => Promise<string | null>; /** Kiểm tra MST đang gõ có khớp công ty đang chọn không (hiện dưới ô nhập); null = không báo gì. */ inspect?: (username: string) => Promise<{ state: 'ok' | 'bad' | 'unknown'; text: string } | null>; /** Đổi giá trị này (vd. đổi công ty) thì kiểm tra lại. */ inspectKey?: string; /** Hóa đơn đã có XML trong bảng (khóa MST|ký hiệu|số) của loại này — chạy lại từ chỗ lỗi sẽ bỏ qua. */ getSkip?: (kind: Kind, range?: { from: string; to: string }, /** Cách lấy của đợt: 'detail' thì hóa đơn đã xem chi tiết cũng tính là đã có. */ mode?: 'xml' | 'detail') => Promise<string[]> }) {
+export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspect, inspectKey, getSkip, auto, onFinished, onLine, onLogLine, stopKey, tab = 'detail', onRunning, mergeBlocked, preferMerge, companyId, companyTaxCode, sessionKey = '', loading = false, onSend, onResume, leftoverKind, onLeftoverEnd }: { /** Sắp gửi lệnh lấy loại hóa đơn này. */ onSend?: (kind: Kind) => void; /** Bấm "Chạy lại từ chỗ lỗi" (không gọi onStart). */ onResume?: () => void; /** Lượt cũ bị cắt ngang vì tải lại trang đang lấy loại nào. */ leftoverKind?: Kind; /** Tiện ích báo lượt cũ đó xong / lỗi; list = kết quả gửi kèm. */ onLeftoverEnd?: (text: string, list: SyncedList | null) => void; /** Phiên đang chọn (công ty + năm): "Chạy lại từ chỗ lỗi" chỉ dùng được ở đúng phiên của lượt đó. */ sessionKey?: string; /** Trang đang mở phiên / đọc hóa đơn → chờ xong mới cho chạy. */ loading?: boolean; /** Công ty đang chọn trên trang + MST → điền sẵn tài khoản cổng (máy chạy không truyền). */ companyId?: string; companyTaxCode?: string; /** Phiên đã có hóa đơn → nút gộp là nút chính. */ preferMerge?: boolean; /** 'list' = tab Tải tổng hợp (chỉ danh sách); 'detail' = tab Tải chi tiết. */ tab?: 'list' | 'detail'; /** Bắt đầu / hết chạy (để khóa chuyển tab). */ onRunning?: (running: boolean) => void; /** Lý do chưa gộp được vào phiên cũ (chưa chọn công ty…); rỗng = được. */ mergeBlocked?: string; /** Máy chạy: tự điền + tự bấm Đồng bộ. */ auto?: AutoJob | null; /** Máy chạy: đổi số này = bấm Dừng. */ stopKey?: number; /** Lượt chạy xong (được / lỗi). */ onFinished?: (result: SyncOutcome) => void; /** Mỗi dòng tiến độ của tiện ích. */ onLine?: (text: string) => void; /** Mỗi dòng nhật ký thanh này hiện (tiến độ, lỗi, kết quả — có số cửa sổ) — để lưu nhật ký lượt. */ onLogLine?: (text: string) => void; onSynced: (lists: SyncedList[], range: string) => Promise<void>; onStart?: (/** true = Tải mới, false = Chạy gộp phiên cũ. */ fresh: boolean, info: { range: string; fetchMode: FetchMode }) => void; onPartial?: (list: SyncedList) => void; /** Kiểm tra trước khi chạy (vd. MST có khớp công ty): trả về lời báo lỗi, hoặc null nếu cho chạy. */ beforeStart?: (username: string) => Promise<string | null>; /** Kiểm tra MST đang gõ có khớp công ty đang chọn không (hiện dưới ô nhập); null = không báo gì. */ inspect?: (username: string) => Promise<{ state: 'ok' | 'bad' | 'unknown'; text: string } | null>; /** Đổi giá trị này (vd. đổi công ty) thì kiểm tra lại. */ inspectKey?: string; /** Hóa đơn đã có XML trong bảng (khóa MST|ký hiệu|số) của loại này — chạy lại từ chỗ lỗi sẽ bỏ qua. */ getSkip?: (kind: Kind, range?: { from: string; to: string }, /** Cách lấy của đợt: 'detail' thì hóa đơn đã xem chi tiết cũng tính là đã có. */ mode?: 'xml' | 'detail') => Promise<string[]> }) {
   const now = new Date();
-  const [mode, setMode] = useState<Mode>('purchase');
-  const [check, setCheck] = useState<string>('5'); // 'all' = chạy lần lượt cả 3 loại
+  const [mode, setMode] = useState<Mode>(tab === 'list' ? 'both' : 'purchase');
+  const [check, setCheck] = useState<string>(tab === 'list' ? 'all' : '5'); // 'all' = chạy lần lượt cả 3 loại
   // Cửa sổ cổng thuế: thu nhỏ chạy ngầm (mặc định) hay nổi lên để xem thao tác — nhớ theo máy.
   const [showWindow, setShowWindow] = useState(() => { try { return localStorage.getItem(SHOW_KEY) === '1'; } catch { return false; } });
   const [optionsOpen, setOptionsOpen] = useState(false); // lựa chọn ẩn: bấm vào ô "Đã bật extension" mới hiện
   const changeShow = (value: boolean) => { setShowWindow(value); try { localStorage.setItem(SHOW_KEY, value ? '1' : '0'); } catch { /* bỏ qua */ } };
-  // Cách lấy hóa đơn: 'xml' = tải file XML (mặc định — bấm Xem bị cổng tính là tra cứu, nhiều quá bị chặn);
-  // 'detail' = bản thử lấy bằng nút Xem hóa đơn (chỉ admin bật ở ô ẩn, không nhớ).
-  const [fetchMode, setFetchMode] = useState<'xml' | 'detail'>('xml');
+  // Cách lấy ở tab Tải chi tiết: người dùng chọn cho từng phiên (tải XML hoặc chỉ xem chi tiết). Máy chạy nhận theo lượt (auto).
+  const [detailChoice, setDetailChoice] = useState<DetailMode>('xml');
+  const [autoMode, setAutoMode] = useState<FetchMode>('xml');
+  const isRunner = auto !== undefined;
+  const fetchMode: FetchMode = isRunner ? autoMode : tab === 'list' ? 'list' : detailChoice;
   const fetchModeRef = useRef(fetchMode);
   fetchModeRef.current = fetchMode;
   const [username, setUsername] = useState(readUser);
   const [password, setPassword] = useState('');
+  useLoginTaxCode(companyId, companyTaxCode, username, setUsername);
   // Tự kiểm tra MST đang gõ có khớp công ty đang chọn không (chưa chọn công ty thì không hiện gì).
   const [mstNote, setMstNote] = useState<{ state: 'ok' | 'bad' | 'unknown'; text: string } | null>(null);
   const inspectRef = useRef(inspect);
@@ -235,11 +241,7 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
   /** Đổi ngày bắt đầu → ngày kết thúc là cuối tháng đó (28/29/30/31); tháng chưa hết thì lấy hôm nay. */
   const changeFrom = (value: string) => {
     setFrom(value);
-    if (!value) return;
-    const [year, month] = value.split('-').map(Number);
-    const monthEnd = isoDate(new Date(year, month, 0)); // ngày 0 của tháng sau = ngày cuối tháng này
-    const today = isoDate(new Date());
-    setTo(monthEnd < today ? monthEnd : today);
+    if (value) setTo(monthEndOf(value));
   };
   const [extension, setExtension] = useState<string | null>(null);
   // Tiện ích tự cập nhật theo web (bridge.mjs báo): updating / updated / current / misplaced / manual / busy / error.
@@ -262,7 +264,12 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
     setBars((old) => old.map((bar) => (bar.key === key ? { ...bar, pct: Math.max(bar.pct, pct), label, tone: tone ?? bar.tone } : bar)));
   // Lượt bị lỗi / bị dừng: nhớ thông số + chỗ dừng của từng cửa sổ để "Chạy lại từ chỗ lỗi" làm tiếp, không làm lại từ đầu.
   const [canResume, setCanResume] = useState(false);
-  const lastRun = useRef<{ username: string; from: string; to: string; runs: Run[]; lanes: LanePlan[] } | null>(null);
+  const lastRun = useRef<{ username: string; from: string; to: string; runs: Run[]; lanes: LanePlan[]; sessionKey: string } | null>(null);
+  /** Lần chạy đầu của thanh này đã dọn việc cũ của tiện ích chưa (xem startRun). */
+  const cleaned = useRef(false);
+  /** Vừa gửi lệnh đóng việc cũ: lệnh chạy ngay sau đó có thể bị tiện ích nuốt (xem sendWithResend). */
+  const justCancelled = useRef(false);
+  const postCancel = () => { justCancelled.current = true; window.postMessage({ __soSachSyncCmd: 'cancel' }, location.origin); };
   const partialCount = useRef(0);
   /** Hóa đơn gửi về giữa chừng (partial) trong lượt này — để câu tổng kết đếm đủ, không trùng. */
   const partialKeys = useRef(new Set<string>());
@@ -277,6 +284,8 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
   onPartialRef.current = onPartial;
   const onFinishedRef = useRef(onFinished);
   onFinishedRef.current = onFinished;
+  const leftoverRef = useRef({ kind: leftoverKind, onEnd: onLeftoverEnd });
+  leftoverRef.current = { kind: leftoverKind, onEnd: onLeftoverEnd };
   const onLineRef = useRef(onLine);
   onLineRef.current = onLine;
   const onLogLineRef = useRef(onLogLine);
@@ -297,6 +306,9 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
   const [watching, setWatching] = useState(false);
   const runningRef = useRef(false);
   runningRef.current = running;
+  const onRunningRef = useRef(onRunning);
+  onRunningRef.current = onRunning;
+  useEffect(() => { onRunningRef.current?.(running); }, [running]);
   const live = running || watching;
   useEffect(() => {
     if (!live) return;
@@ -320,9 +332,12 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
       if (type === 'updateStatus') { const u = data as { status?: string; version?: string; text?: string }; setUpdate({ status: u.status || '', version: u.version, text: u.text }); return; }
       // Tin của lượt do THANH KHÁC trên trang đang chạy (tiện ích báo theo tab web) → không phải của thanh này, bỏ qua.
       if (activeBar && activeBar !== self.current) return;
+      if (!activeBar && lastOwner && lastOwner !== (isRunner ? 'runner' : 'page')) return;
       const laneNo = Number(data.lane) || 0;
       const rt = laneOf(laneNo);
       rt.lastEvent = Date.now();
+      // Trang vừa tải lại, thanh này chưa gửi lệnh nào → mọi tin là của lượt cũ.
+      if (!cleaned.current && leftoverRef.current.kind) rt.kind = leftoverRef.current.kind;
       // Canh chừng tiến triển của lượt đang chạy: dòng hóa đơn mới / XML mới / bước mới.
       rt.watch?.note({ type, text: data.text, rows: data.rows, xmls: data.xmls }, Date.now());
       if (type === 'accepted') { rt.accepted = true; return; }
@@ -364,6 +379,8 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
       if (type === 'diagnostic') setDiagnostic(data.text || '');
       // Tiện ích báo từng hóa đơn vừa lấy xong → đưa vào bảng ngay, không chờ hết lượt.
       if (type === 'partial') {
+        // Máy chạy chưa bắt đầu lượt mà có hóa đơn gửi về = của lượt cũ → không gửi vào lượt (công ty) vừa nhận.
+        if (isRunner && !runningRef.current) return;
         rt.accepted = true;
         partialCount.current += (data.xmls || []).length;
         for (const row of data.rows || []) partialKeys.current.add(rowTallyKey(rt.kind, row));
@@ -372,6 +389,10 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
         for (const key of detailKeys) detailKeysRef.current[rt.kind].add(key);
         xmlTotal.current += (data.xmls || []).length + detailKeys.length;
         onPartialRef.current?.({ kind: rt.kind, rows: data.rows || [], xmls: data.xmls || [], details: data.details, failed: [] });
+      }
+      if (['result', 'failed'].includes(type) && !cleaned.current) {
+        leftoverRef.current.onEnd?.(type === 'failed' ? data.text || '' : '', type === 'result'
+          ? { kind: rt.kind, rows: data.rows || [], xmls: data.xmls || [], failed: data.failed || [], details: data.details, listOnly: data.listOnly || [] } : null);
       }
       if (['result', 'failed'].includes(type)) rt.waiter?.({ type, text: data.text, rows: data.rows, xmls: data.xmls, failed: data.failed, noXml: data.noXml, details: data.details, warnings: data.warnings, listOnly: data.listOnly });
     };
@@ -382,8 +403,19 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
     return () => { window.removeEventListener('message', onMessage); clearInterval(timer); };
   }, []);
 
-  /** Một lượt tra cứu + tải trên 1 cửa sổ cổng (cửa sổ số laneNo). */
-  const runOne = (laneNo: number, run: Run, pass: string, range: { from: string; to: string }, skip?: string[]) => new Promise<SyncedList>((resolve, reject) => {
+  /** Một lượt tra cứu + tải trên 1 cửa sổ cổng (cửa sổ số laneNo). Lệnh đứng ngay sau lệnh đóng mà bị tiện ích nuốt thì gửi lại một lần. */
+  const runOne = (...args: Parameters<typeof sendOne>) => {
+    const afterCancel = justCancelled.current;
+    justCancelled.current = false;
+    onSend?.(args[1].kind);
+    return sendWithResend(() => sendOne(...args), {
+      afterCancel,
+      isStopped: () => stopped.current,
+      closeOld: () => window.postMessage({ __soSachSyncCmd: 'cancel' }, location.origin),
+      onResend: () => setLog((list) => [...list, { text: 'Tiện ích đang đóng lượt cũ, gửi lại lệnh sau giây lát…' }]),
+    });
+  };
+  const sendOne = (laneNo: number, run: Run, pass: string, range: { from: string; to: string }, skip?: string[]) => new Promise<SyncedList>((resolve, reject) => {
     const rt = laneOf(laneNo);
     const sentAt = Date.now();
     rt.lastEvent = sentAt;
@@ -396,7 +428,7 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
       const verdict = watch.check(Date.now());
       if (!verdict) return;
       finish({ type: 'failed', text: verdict.message });
-      window.postMessage({ __soSachSyncCmd: 'cancel' }, location.origin);
+      postCancel();
     }, 2000);
     const finish = (event: SyncEvent) => {
       clearInterval(watchdog);
@@ -415,8 +447,10 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
   // Chặn bấm 2 lần (nhấp đúp / Enter + bấm): lúc còn chờ kiểm tra MST nút vẫn là "Đồng bộ" → 2 lượt chạy song song,
   // mỗi cửa sổ mở 2 tab cổng, log in đôi; cú bấm sau còn có thể rơi trúng nút "Dừng".
   const starting = useRef(false);
-  const start = async (resume = false) => {
-    if (starting.current || runningRef.current) return;
+  /** Chỗ dừng đang nhớ là của phiên đang chọn. Phiên khác thì không chạy tiếp (sẽ gộp hóa đơn công ty này vào phiên công ty kia). */
+  const resumable = canResume && lastRun.current?.sessionKey === sessionKey;
+  const start = async (resume = false, fresh = false) => {
+    if (starting.current || runningRef.current || loading || (resume && !resumable)) return;
     if (activeBar && activeBar !== self.current) {
       // Thanh khác trên trang (vd máy chạy hóa đơn chạy ngầm) đang chạy → không chạy chồng (lẫn kết quả, đóng cửa sổ của nhau).
       const message = 'Trang này đang có một lượt đồng bộ khác chạy (máy chạy hóa đơn hoặc màn Đồng bộ hóa đơn) — chờ lượt đó xong rồi bấm lại.';
@@ -426,10 +460,22 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
     }
     activeBar = self.current;
     starting.current = true;
+    stopped.current = false;
     outcome.current = null;
+    // Khóa công ty / năm / ô nhập NGAY khi bấm: phần chuẩn bị (tra MST qua mạng, hỏi lại) có thể mất vài giây.
+    // Mở khóa ở finally → mọi nhánh dừng sớm (thiếu ô nhập, MST sai, bấm Hủy, lỗi mạng) đều mở.
+    setRunning(true);
+    onRunningRef.current?.(true); // báo trang trong cùng lần vẽ, không chờ effect
     try {
-      await startRun(resume);
+      await startRun(resume, fresh);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      outcome.current = outcome.current || { ok: false, message };
+      setSummary('');
+      setLog((list) => [...list, { text: message, tone: 'err' }]);
     } finally {
+      setRunning(false);
+      onRunningRef.current?.(false);
       starting.current = false;
       // Thanh khác đã nhận khóa (thanh này bị gỡ giữa chừng, đã nhả khóa lúc gỡ) → KHÔNG gửi release: lệnh theo tab web sẽ đóng
       // cửa sổ cổng đang giữ của thanh kia.
@@ -440,6 +486,16 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
     }
     onFinishedRef.current?.(outcome.current || { ok: false, message: 'Không bắt đầu được (thiếu thông tin, tiện ích chưa bật hoặc khoảng ngày sai).' });
   };
+  // Đổi tab: mặc định của tab đó; chỗ dừng của tab kia không dùng tiếp được (khác cách lấy).
+  const tabRef = useRef(tab);
+  useEffect(() => {
+    if (tabRef.current === tab) return;
+    tabRef.current = tab;
+    setMode(tab === 'list' ? 'both' : 'purchase');
+    setCheck(tab === 'list' ? 'all' : '5');
+    lastRun.current = null;
+    setCanResume(false);
+  }, [tab]);
   // Máy chạy: nhận lệnh mới → điền sẵn các ô, render xong (đủ thông số) thì tự bấm Đồng bộ.
   const [autoPending, setAutoPending] = useState<string | null>(null);
   useEffect(() => {
@@ -450,17 +506,22 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
     setTo(auto.to);
     setMode(auto.mode);
     setCheck(auto.check);
-    setFetchMode(auto.fetchMode === 'detail' ? 'detail' : 'xml');
+    setAutoMode(auto.fetchMode || 'xml');
     setAutoPending(auto.key);
   }, [auto?.key]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!autoPending || !auto || autoPending !== auto.key || !extension || running) return;
-    if (username !== auto.username || password !== auto.password || from !== auto.from || to !== auto.to || mode !== auto.mode || check !== auto.check || fetchMode !== (auto.fetchMode === 'detail' ? 'detail' : 'xml')) return;
+    if (username !== auto.username || password !== auto.password || from !== auto.from || to !== auto.to || mode !== auto.mode || check !== auto.check || fetchMode !== (auto.fetchMode || 'xml')) return;
     setAutoPending(null);
     void start();
   }); // eslint-disable-line react-hooks/exhaustive-deps
-  const startRun = async (resume = false) => {
+  const startRun = async (resume = false, fresh = false) => {
     if (!extension) return setLog([{ text: 'Chưa bật tiện ích Sổ Sách – Đồng bộ HĐĐT trên trình duyệt này.', tone: 'err' }]);
+    if (fetchModeRef.current === 'list' && extension !== '?' && isNewer(LIST_MODE_SINCE, extension)) {
+      const message = `Tải tổng hợp cần tiện ích đồng bộ bản ${LIST_MODE_SINCE} trở lên (máy này đang ${extension}). Tiện ích tự cập nhật theo web: chờ một phút, bấm F5 rồi chạy lại.`;
+      outcome.current = { ok: false, message, fetchMode: 'list' };
+      return setLog([{ text: message, tone: 'err' }]);
+    }
     const saved = resume ? lastRun.current : null;
     if (resume && !saved) return;
     if (resume && !password) return setLog((list) => [...list, { text: 'Nhập lại mật khẩu cổng thuế ở ô bên trên (mật khẩu không được lưu) rồi bấm "Chạy lại từ chỗ lỗi".', tone: 'err' }]);
@@ -470,18 +531,34 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
     if (!resume && !splitMonths(from, to).length) return setLog([{ text: 'Khoảng ngày chưa tới (sau hôm nay) — cổng chưa có hóa đơn.', tone: 'err' }]);
     if (!resume && splitMonths(from, to).length > MAX_MONTHS) return setLog([{ text: `Mỗi lần đồng bộ tối đa ${MAX_MONTHS} tháng — chọn lại khoảng ngày.`, tone: 'err' }]);
     if (!resume && beforeStart) {
-      const problem = await beforeStart(username.trim());
+      setBars([]);
+      setLog([]);
+      setSummary('Đang kiểm tra MST với công ty đã chọn…');
+      setStartedAt(Date.now());
+      const problem = await raceStop(beforeStart(username.trim()), () => stopped.current, 200);
+      setSummary('');
       if (problem) return setLog([{ text: problem, tone: 'err' }]);
     }
+    // F5 / rời trang giữa lượt: tiện ích có thể còn chạy lượt CŨ (tài khoản khác) cho tab này, hóa đơn của nó sẽ lẫn vào lượt mới
+    // → lần chạy đầu của thanh, hoặc đang thấy lượt cũ báo tin, thì đóng việc cũ trước rồi mới gửi lệnh.
+    if (!cleaned.current || watching) {
+      postCancel();
+      await waitSeconds(0.5, stopped);
+      cleaned.current = true;
+    }
+    // Bấm Dừng / rời trang trong lúc chuẩn bị → không chạy nữa.
+    if (stopped.current) throw new Error('Đã dừng.');
     const user = saved ? saved.username : username.trim();
     const [rangeFrom, rangeTo] = saved ? [saved.from, saved.to] : [from, to];
     try { localStorage.setItem(USER_KEY, user); } catch { /* bỏ qua */ }
     const pass = password;
     setPassword(''); // không giữ mật khẩu trên trang
-    setRunning(true);
     setWatching(false);
     setCanResume(false);
-    if (!resume) onStart?.(); // xoá kết quả lượt trước ngay → không nhầm bảng cũ là kết quả lượt mới (chạy lại từ chỗ lỗi thì giữ bảng)
+    lastOwner = isRunner ? 'runner' : 'page';
+    if (isRunner) saveRunOwner('runner'); // màn Đồng bộ tự ghi công ty + năm của nó trong onStart
+    if (resume) onResume?.();
+    else onStart?.(fresh, { range: `${kindsText(mode === 'both' ? ['purchase', 'sold'] : [mode])} ${dmy(rangeFrom)} – ${dmy(rangeTo)}`, fetchMode: fetchModeRef.current }); // xoá kết quả lượt trước ngay → không nhầm bảng cũ là kết quả lượt mới (chạy lại từ chỗ lỗi thì giữ bảng)
     setStartedAt(Date.now());
     if (!resume) setLog([]);
     setDiagnostic('');
@@ -538,14 +615,23 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
     // Cách lấy CHỈ XEM CHI TIẾT: không có XML → máy chủ / phiên không coi hóa đơn đã xem chi tiết là "đã có". Lần chạy lại (bị cắt,
     // mất đăng nhập, vòng tải lại cuối) phải bỏ qua các hóa đơn lượt này đã xem được chi tiết, không xem lại từ đầu.
     const detailMode = fetchModeRef.current === 'detail';
+    const listMode = fetchModeRef.current === 'list';
+    /** Không tải XML → đưa kết quả từng lượt vào bảng ngay. */
+    const noXmlMode = detailMode || listMode;
+    const listedKeys = new Set<string>(); // tổng hợp: dòng danh sách đã nhận (đo lần chạy lại có thêm được gì không)
     /** Chữ báo theo cách lấy: chế độ "chỉ xem chi tiết" không tải XML → không được báo "chưa tải được XML" (user hỏi 19/12/2026). */
     const notGot = detailMode ? 'chưa xem được chi tiết' : 'chưa tải được XML';
     /** Câu cắt dở của tiện ích luôn mở đầu "Bộ xuất XML dừng giữa chừng" (isCutWarning dựa vào chữ này, đừng đổi ở tiện ích) — chế độ chi tiết chỉ đổi chữ HIỆN RA. */
-    const say = (text: string) => (detailMode ? text.replace(/Bộ xuất XML dừng giữa chừng: (Xem chi tiết: )?/g, 'Xem chi tiết dừng giữa chừng: ') : text);
+    const say = (text: string) => (noXmlMode ? text.replace(/Bộ xuất XML dừng giữa chừng: (Xem chi tiết: )?/g, listMode ? 'Tải tổng hợp dừng giữa chừng: ' : 'Xem chi tiết dừng giữa chừng: ') : text);
     detailKeysRef.current = { purchase: new Set(), sold: new Set() };
     const detailKeys = detailKeysRef.current;
     /** Phần lấy thêm được của 1 lần chạy: file XML; chế độ chi tiết thì đếm cả hóa đơn đã xem được chi tiết. */
     const gained = (got: SyncedList) => {
+      if (listMode) {
+        const before = listedKeys.size;
+        for (const row of got.rows) listedKeys.add(rowTallyKey(got.kind, row));
+        return listedKeys.size - before;
+      }
       if (!detailMode) return got.xmls.length;
       const keys = Object.keys(got.details || {});
       for (const key of keys) detailKeys[got.kind].add(key);
@@ -564,6 +650,16 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
     // Lượt xong mà còn vài hóa đơn chưa tải được XML: ghi lại, đi tiếp; hết danh sách mới quay lại tải riêng các hóa đơn đó.
     const deferred: { lane: number; run: number }[] = [];
     const latestFailed = new Map<string, string[]>(); // "tháng|lượt" → hóa đơn còn lỗi sau lần chạy gần nhất
+
+    /** Khoảng ngày có lượt chưa xong (bị bỏ qua, hoặc dừng trước khi tới) + từng hóa đơn còn lỗi. */
+    const missingOf = (message: string): RunMissing => ({
+      ranges: lanePlans.flatMap((lane) => runs.flatMap((run, i): MissingRange[] => {
+        const skipped = (lane.skipped || []).find((s) => s.run === i);
+        if (!skipped && i < lane.failedAt) return [];
+        return [{ kind: run.kind, check: run.result, from: lane.from, to: lane.to, reason: say(skipped?.message || message || 'Chưa chạy tới.') }];
+      })),
+      invoices: [...latestFailed].flatMap(([key, labels]) => labels.map((label) => ({ kind: runs[Number(key.split('|')[1])].kind, label }))),
+    });
 
     /** Một cửa sổ: chạy lần lượt các lượt trên đoạn ngày của nó, từ chỗ dừng lần trước. */
     const addNoXml = (got: SyncedList) => {
@@ -609,7 +705,7 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
           if (stopped.current) throw new Error('Đã dừng.');
           const again = attempt > 0;
           // Hỏi máy chủ danh sách hóa đơn đã có: có hạn chờ (máy chủ treo thì không đứng mãi ở đây).
-          const have = getSkip ? await raceStop(withTimeout(getSkip(run.kind, resume || again ? undefined : { from: lane.from, to: lane.to }, detailMode ? 'detail' : 'xml'), SYNC_LIMITS.SKIP_TIMEOUT_MS, `Hỏi danh sách hóa đơn đã có quá ${SYNC_LIMITS.SKIP_TIMEOUT_MS / 1000} giây không xong (máy chủ chậm / mất mạng).`), () => stopped.current) : undefined;
+          const have = getSkip && !listMode ? await raceStop(withTimeout(getSkip(run.kind, resume || again ? undefined : { from: lane.from, to: lane.to }, detailMode ? 'detail' : 'xml'), SYNC_LIMITS.SKIP_TIMEOUT_MS, `Hỏi danh sách hóa đơn đã có quá ${SYNC_LIMITS.SKIP_TIMEOUT_MS / 1000} giây không xong (máy chủ chậm / mất mạng).`), () => stopped.current) : undefined;
           // Chỉ lần chạy ĐẦU TIÊN của đợt này (tháng lỗi được chạy lại ở vòng sau cũng không tính lại).
           if (!again && !baselineTaken.has(`${laneNo}|${runIndex}`)) {
             baselineTaken.add(`${laneNo}|${runIndex}`);
@@ -664,7 +760,7 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
           if (got) {
             const kept: SyncedList = { ...got, failed: [], warnings: [] };
             lists.push(kept);
-            if (monthly || detailMode) { onPartialRef.current?.(kept); posted.add(kept); }
+            if (monthly || noXmlMode) { onPartialRef.current?.(kept); posted.add(kept); }
           }
           got = null;
           // Cổng đăng xuất giữa chừng → đăng nhập lại ngay (không nghỉ dài), làm tiếp từ chỗ dừng: hóa đơn đã lấy được nằm trong
@@ -676,12 +772,12 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
           const gotNow = xmlTotal.current - xmlBefore;
           setLog((list) => [...list, { text: `${tag}${say(problem.split('\n')[0])}`, tone: 'err' }, {
             text: wait.quick
-              ? `${tag}Cổng đã đăng xuất giữa chừng → đăng nhập lại ngay và làm tiếp từ chỗ dừng (lần này đã lấy ${gotNow} ${detailMode ? 'hóa đơn' : 'XML'}, các hóa đơn đã lấy sẽ bỏ qua) — lần ${quickRelogins}/${SYNC_LIMITS.QUICK_RELOGINS_PER_RUN}…`
+              ? `${tag}Cổng đã đăng xuất giữa chừng → đăng nhập lại ngay và làm tiếp từ chỗ dừng (lần này đã lấy ${gotNow} ${noXmlMode ? 'hóa đơn' : 'XML'}, các hóa đơn đã lấy sẽ bỏ qua) — lần ${quickRelogins}/${SYNC_LIMITS.QUICK_RELOGINS_PER_RUN}…`
               : `${tag}Tự đăng nhập lại và chạy tiếp sau ${waitText} (lần chạy lại ${attempt + 1}${idle ? `, ${idle} lần liền chưa lấy thêm được` : ''})…`,
           }]);
           const seg = segOf(plan.current, laneNo, runIndex, rt.tab);
           if (seg) setBar(seg.bar, 0, `${seg.prefix}Còn lỗi — tự chạy lại sau ${waitText} (lần ${attempt + 1})…`);
-          window.postMessage({ __soSachSyncCmd: 'cancel' }, location.origin); // đóng cửa sổ cổng cũ (nếu còn) trước khi mở cửa sổ mới
+          postCancel(); // đóng cửa sổ cổng cũ (nếu còn) trước khi mở cửa sổ mới
           await waitSeconds(waitS, stopped);
           rt.tab = hasE(run) ? 'e' : 'mtt';
           rt.xmlStart = {};
@@ -693,7 +789,7 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
           if (got) {
             const kept: SyncedList = { ...got, failed: [], warnings: [] };
             lists.push(kept);
-            if (monthly || detailMode) { onPartialRef.current?.(kept); posted.add(kept); }
+            if (monthly || noXmlMode) { onPartialRef.current?.(kept); posted.add(kept); }
           }
           const message = (gaveUp || 'Không lấy được kết quả.').split('\n')[0];
           lane.skipped = [...(lane.skipped || []).filter((s) => s.run !== runIndex), { run: runIndex, message }];
@@ -701,7 +797,7 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
           setLog((list) => [...list, { text: `${tag}Bỏ qua lượt này, đi tiếp — ghi vào danh sách lỗi để chạy lại sau.`, tone: 'err' }]);
           const seg = segOf(plan.current, laneNo, runIndex, rt.tab);
           if (seg) setBar(seg.bar, seg.pos / seg.count, `${seg.prefix}Bỏ qua (lỗi) — chạy lại sau: ${message.slice(0, 80)}`, 'err');
-          window.postMessage({ __soSachSyncCmd: 'cancel' }, location.origin); // đóng cửa sổ cổng của lượt này (nếu còn)
+          postCancel(); // đóng cửa sổ cổng của lượt này (nếu còn)
           await waitSeconds(AFTER_CUT_S, stopped);
           continue;
         }
@@ -709,7 +805,7 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
         if (!isRedo) lane.failedAt = runIndex + 1;
         lists.push(got);
         // Nhiều tháng: đưa kết quả lượt này vào bảng ngay (tháng sau có lỗi thì tháng này vẫn đã lưu).
-        if (monthly || detailMode) { onPartialRef.current?.(got); posted.add(got); }
+        if (monthly || noXmlMode) { onPartialRef.current?.(got); posted.add(got); }
         // Xong lượt: khép các phần của lượt này trên thanh.
         const mttMissing = (got.warnings || []).some((w) => /máy tính tiền/.test(w));
         for (const tab of ['e', 'mtt'] as Tab[]) {
@@ -725,7 +821,6 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
       if (left.length) throw new Error(`Còn ${left.length} lượt chưa xong (đã bỏ qua để chạy lại sau): ${left.map((s) => `${runName(runs[s.run])} — ${s.message}`).join('; ')}`);
     };
 
-    stopped.current = false;
     const posted = new Set<SyncedList>(); // lượt đã đưa vào bảng ngay khi xong (chạy nhiều tháng)
     const wait = (seconds: number) => waitSeconds(seconds, stopped);
     let errors: { lane: number; message: string }[];
@@ -774,7 +869,7 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
       const sample = todo.flatMap((d) => latestFailed.get(`${d.lane}|${d.run}`) || []).slice(0, 5);
       setLog((list) => [...list, { text: `Hết danh sách — còn ${count} hóa đơn ${notGot}. Nghỉ ${waitS >= 60 ? `${Math.round(waitS / 60)} phút` : `${waitS} giây`} rồi ${detailMode ? 'xem lại chi tiết' : 'tải lại'} riêng các hóa đơn này (vòng ${pass2 + 1}/${DEFER_WAITS_S.length})…` },
         ...sample.map((text) => ({ text: `  · ${text}`, tone: 'err' as const }))]);
-      window.postMessage({ __soSachSyncCmd: 'cancel' }, location.origin);
+      postCancel();
       await wait(waitS);
       for (const d of todo) {
         if (stopped.current) break;
@@ -796,7 +891,7 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
           latestFailed.set(`${d.lane}|${d.run}`, got.failed);
           const kept: SyncedList = { ...got, failed: [], warnings: [] };
           lists.push(kept);
-          if (monthly || detailMode) { onPartialRef.current?.(kept); posted.add(kept); }
+          if (monthly || noXmlMode) { onPartialRef.current?.(kept); posted.add(kept); }
           if (got.failed.length) deferred.push(d);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -821,35 +916,39 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
       const { fetched: total, skipped } = tallySync(lists, partialKeys.current, baseline);
       const xmlCount = lists.reduce((sum, list) => sum + list.xmls.length, 0) + partialCount.current;
       // Không dùng chữ "trong phiên": không chọn phiên mà "Chạy lại từ chỗ lỗi" thì hóa đơn đã có là của lần chạy trước.
-      const skippedText = skipped ? `, ${skipped} hóa đơn đã có từ trước (bỏ qua, chỉ cập nhật trạng thái)` : '';
       // Chỉ đếm hóa đơn VẪN còn lỗi sau lần tải cuối cùng (đã tải lại được thì thôi).
       const failed = [...latestFailed.values()].flat().map((text) => (detailMode ? `${text} — không xem được chi tiết sau nhiều lần` : `${text} — không lấy được XML sau nhiều lần, có thể hóa đơn không có XML`));
       const warnings = lists.flatMap((list) => list.warnings || []).map(say);
-      const gotText = detailMode ? ' (chỉ xem chi tiết, không tải XML)' : `, ${xmlCount} file XML`;
-      setLog((list) => [...list, { text: `Xong: ${total} hóa đơn${gotText}${skippedText} — đang bóc tách như thẻ Hóa đơn điện tử…`, tone: 'ok' },
+      const gotText = listMode ? ' (chỉ danh sách tổng hợp)' : detailMode ? ' (chỉ xem chi tiết, không tải XML)' : `, ${xmlCount} file XML`;
+      // Còn lỗi / bị cắt mà không lấy được hóa đơn nào thì không được nói "cổng thuế không có hóa đơn".
+      const countText = !total && !skipped && (failed.length || warnings.length) ? 'chưa lấy được hóa đơn nào' : tallyText(total, skipped, gotText);
+      setLog((list) => [...list, { text: `Xong: ${countText} — đang bóc tách như thẻ Hóa đơn điện tử…`, tone: 'ok' },
         ...failed.slice(0, 10).map((text) => ({ text: `${detailMode ? 'Không xem được chi tiết' : 'Không tải được XML'}: ${text}`, tone: 'err' as const })),
         ...warnings.map((text) => ({ text, tone: 'err' as const }))]);
       setSummary('Đang bóc tách hóa đơn…');
       setLastSync(new Date());
       await onSynced(lists.filter((list) => !posted.has(list)), `${dmy(rangeFrom)} – ${dmy(rangeTo)}`);
-      setSummary(`Xong: ${total} hóa đơn${skippedText}${failed.length ? `, ${failed.length} hóa đơn ${notGot}` : ''}${warnings.length ? ' — còn thiếu, xem thông báo' : ''}.`);
-      outcome.current = { range: `${dmy(rangeFrom)} – ${dmy(rangeTo)}`, fetchMode: detailMode ? 'detail' : 'xml', ok: true, message: `Xong: ${total} hóa đơn${gotText}${skippedText}${failed.length ? `, ${failed.length} hóa đơn ${notGot}` : ''}${warnings.length ? ` — ${warnings[0]}` : ''}.` };
+      setSummary(`Xong: ${countText}${failed.length ? `, ${failed.length} hóa đơn ${notGot}` : ''}${warnings.length ? ' — còn thiếu, xem thông báo' : ''}.`);
+      outcome.current = { range: `${kindsText(runs.map((run) => run.kind))} ${dmy(rangeFrom)} – ${dmy(rangeTo)}`, fetchMode: fetchModeRef.current, ok: true, message: `Xong: ${countText}${failed.length ? `, ${failed.length} hóa đơn ${notGot}` : ''}${warnings.length ? ` — ${warnings[0]}` : ''}.` };
     } catch (error) {
       // Nhớ chỗ dừng của từng cửa sổ để bấm "Chạy lại từ chỗ lỗi" (mật khẩu thì phải nhập lại).
-      lastRun.current = { username: user, from: rangeFrom, to: rangeTo, runs, lanes: lanePlans };
-      outcome.current = { range: `${dmy(rangeFrom)} – ${dmy(rangeTo)}`, fetchMode: fetchModeRef.current === 'detail' ? 'detail' : 'xml', ok: false, message: error instanceof Error ? error.message : String(error) };
+      lastRun.current = { username: user, from: rangeFrom, to: rangeTo, runs, lanes: lanePlans, sessionKey };
+      outcome.current = { range: `${kindsText(runs.map((run) => run.kind))} ${dmy(rangeFrom)} – ${dmy(rangeTo)}`, fetchMode: fetchModeRef.current, ok: false, message: error instanceof Error ? error.message : String(error) };
       setCanResume(true);
       setLog((list) => [...list, { text: error instanceof Error ? error.message : String(error), tone: 'err' },
         ...(partialCount.current || partialKeys.current.size ? [{ text: `Các hóa đơn đã lấy xong trước đó (${partialCount.current ? `${partialCount.current} file` : `${partialKeys.current.size} hóa đơn`}) vẫn nằm trong bảng bên dưới.`, tone: 'ok' as const }] : [])]);
     } finally {
-      setRunning(false);
+      if (outcome.current) {
+        const o = outcome.current as SyncOutcome;
+        outcome.current = { ...o, from: rangeFrom, to: rangeTo, missing: missingOf(o.ok ? '' : o.message.split('\n')[0]) };
+      }
     }
   };
   // Máy chạy bấm Dừng thay người (người đẩy lượt đã hủy).
   useEffect(() => { if (stopKey) cancel(); }, [stopKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const cancel = () => {
     stopped.current = true;
-    window.postMessage({ __soSachSyncCmd: 'cancel' }, location.origin); // tiện ích đóng mọi cửa sổ cổng của trang này
+    postCancel(); // tiện ích đóng mọi cửa sổ cổng của trang này
     for (const rt of lanes.current) rt.waiter?.({ type: 'failed', text: 'Đã dừng.' });
   };
   // Thanh bị gỡ khỏi trang khi đang chạy (rời màn Đồng bộ, đăng xuất…): không còn nút Dừng / chỗ hiện tiến độ → dừng lượt
@@ -868,6 +967,17 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
       className={`rounded-full px-5 py-2.5 text-base font-semibold transition ${mode === value ? 'bg-teal-100 text-teal-800' : 'text-slate-600 hover:bg-slate-100'}`}>
       {label}
     </button>
+  );
+
+  const installed = !!extension && !needReinstall;
+  // Tải + tự cài tiện ích đồng bộ: chưa cài / phải cài lại → đặt trên đầu, mở sẵn; đã cài → thu gọn ở cuối.
+  const install = (
+    <details className="rounded-lg border border-slate-200 p-3" open={!installed}>
+      <summary className="cursor-pointer text-base font-semibold text-slate-700">{installed ? 'Cài lại tiện ích đồng bộ' : 'Cài tiện ích đồng bộ (bắt buộc, làm 1 lần trên mỗi máy)'}</summary>
+      <div className="mt-3">
+        <ExtensionInstall file="SoSach-DongBo.zip" name="đồng bộ" autoUpdate note="Đã cài tiện ích đồng bộ thì có thể tắt tiện ích “Sổ Sách – Tải hóa đơn điện tử” bản gốc (bản đồng bộ đã có tự điền captcha + nút tải hóa đơn)." />
+      </div>
+    </details>
   );
 
   return (
@@ -889,16 +999,20 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
             <button type="button" disabled={running} onClick={() => changeShow(true)}
               className={`rounded-full px-4 py-2.5 text-base font-semibold transition ${showWindow ? 'bg-slate-200 text-slate-800' : 'text-slate-600 hover:bg-slate-100'}`}>Phóng to (xem thao tác)</button>
           </div>
-          {isAdmin && (
-            <div className="flex rounded-full border border-slate-200 p-1" title="Bản thử: lấy dữ liệu bằng 'Xem hóa đơn' thay cho tải file XML, cuối lượt ghi thời gian trung bình mỗi hóa đơn để so. Không có file XML gốc.">
-              <button type="button" disabled={running} onClick={() => setFetchMode('xml')}
-                className={`rounded-full px-4 py-2.5 text-base font-semibold transition ${fetchMode === 'xml' ? 'bg-slate-200 text-slate-800' : 'text-slate-600 hover:bg-slate-100'}`}>Tải XML</button>
-              <button type="button" disabled={running} onClick={() => setFetchMode('detail')}
-                className={`rounded-full px-4 py-2.5 text-base font-semibold transition ${fetchMode === 'detail' ? 'bg-amber-100 text-amber-800' : 'text-slate-600 hover:bg-slate-100'}`}>Xem chi tiết (thử)</button>
-            </div>
-          )}
         </>)}
       </div>
+      {update?.status === 'updating' && (
+        <p className="rounded-lg bg-brand-50 px-4 py-2.5 text-base text-brand-800">Đang tự cập nhật tiện ích lên bản {update.version}… trang sẽ tự tải lại sau vài giây.</p>
+      )}
+      {needReinstall && (
+        <p className="rounded-lg border border-brand-red-200 bg-brand-red-50 px-4 py-2.5 text-base text-brand-red-700">
+          Máy này cần <b>cài lại tiện ích đồng bộ 1 lần</b> theo hướng dẫn ngay dưới đây (gỡ bản cũ trước). Từ đó tiện ích tự cập nhật mỗi khi mở web.
+          {isAdmin && update?.text ? <span className="mt-1 block text-sm text-slate-600">{update.text}</span> : null}
+        </p>
+      )}
+      {isAdmin && update?.status === 'error' && update.text && <p className="text-sm text-slate-500">Tự cập nhật tiện ích: {update.text}</p>}
+      {!installed && install}
+      {!isRunner && tab === 'detail' && <FetchChoice value={detailChoice} disabled={running} onChange={setDetailChoice} />}
       {mode !== 'sold' && (
         <label className="flex flex-wrap items-center gap-2 text-base text-slate-700">
           <span className="font-medium text-slate-600">Kết quả kiểm tra (hóa đơn mua vào)</span>
@@ -908,32 +1022,15 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
           </select>
         </label>
       )}
-      {update?.status === 'updating' && (
-        <p className="rounded-lg bg-brand-50 px-4 py-2.5 text-base text-brand-800">Đang tự cập nhật tiện ích lên bản {update.version}… trang sẽ tự tải lại sau vài giây.</p>
-      )}
-      {needReinstall && (
-        <p className="rounded-lg border border-brand-red-200 bg-brand-red-50 px-4 py-2.5 text-base text-brand-red-700">
-          Máy này cần <b>cài lại tiện ích đồng bộ 1 lần</b> theo hướng dẫn bên dưới (gỡ bản cũ trước). Từ đó tiện ích tự cập nhật mỗi khi mở web.
-          {isAdmin && update?.text ? <span className="mt-1 block text-sm text-slate-600">{update.text}</span> : null}
-        </p>
-      )}
-      {isAdmin && update?.status === 'error' && update.text && <p className="text-sm text-slate-500">Tự cập nhật tiện ích: {update.text}</p>}
-      {/* Tải + tự cài tiện ích đồng bộ (mở sẵn khi máy này chưa cài / phải cài lại). */}
-      <details className="rounded-lg border border-slate-200 p-3" open={!extension || needReinstall}>
-        <summary className="cursor-pointer text-base font-semibold text-slate-700">{extension && !needReinstall ? 'Cài lại tiện ích đồng bộ' : 'Cài tiện ích đồng bộ (bắt buộc, làm 1 lần trên mỗi máy)'}</summary>
-        <div className="mt-3">
-          <ExtensionInstall file="SoSach-DongBo.zip" name="đồng bộ" autoUpdate note="Đã cài tiện ích đồng bộ thì có thể tắt tiện ích “Sổ Sách – Tải hóa đơn điện tử” bản gốc (bản đồng bộ đã có tự điền captcha + nút tải hóa đơn)." />
-        </div>
-      </details>
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_1fr_auto_auto_auto]">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_1fr_auto_auto]">
         <label className="block">
           <span className="mb-1 block text-sm font-medium text-slate-600">Tài khoản HĐĐT (MST)</span>
           <input className="text-input h-12 w-full text-base" value={username} disabled={running} onChange={(e) => setUsername(e.target.value)} placeholder="VD: 2902194847" name="hddt-mst" autoComplete="off" data-lpignore="true" />
         </label>
         <label className="block">
           <span className="mb-1 block text-sm font-medium text-slate-600"><KeyRound size={13} className="mr-1 inline" />Mật khẩu cổng thuế (không lưu)</span>
-          <PasswordInput className="text-input h-12 w-full text-base" value={password} disabled={running} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !running) void start(); }} name="hddt-password" autoComplete="new-password" />
+          <PasswordInput className="text-input h-12 w-full text-base" value={password} disabled={running} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !running) void start(false, !isRunner && (!!mergeBlocked || !preferMerge)); }} name="hddt-password" autoComplete="new-password" />
         </label>
         <label className="block">
           <span className="mb-1 block text-sm font-medium text-slate-600">Ngày lập từ</span>
@@ -943,16 +1040,6 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
           <span className="mb-1 block text-sm font-medium text-slate-600">đến</span>
           <DateInput className="text-input h-12 w-44 text-base" value={to} disabled={running} onChange={setTo} />
         </label>
-        <div className="flex items-end gap-2">
-          {running ? (
-            <button className="button button-secondary h-12 px-6 text-base" onClick={cancel} type="button"><Square size={16} /> Dừng</button>
-          ) : (
-            <>
-              {canResume && <button className="button button-secondary h-12 px-4 text-base" onClick={() => void start(true)} title="Làm tiếp từ chỗ bị lỗi / bị dừng, bỏ qua hóa đơn đã có trong bảng. Cần nhập lại mật khẩu." type="button"><RefreshCw size={18} /> Chạy lại từ chỗ lỗi</button>}
-              <button className="button button-primary h-12 px-6 text-base" onClick={() => void start()} type="button"><RefreshCw size={18} /> Đồng bộ</button>
-            </>
-          )}
-        </div>
       </div>
 
       {mstNote && (
@@ -960,28 +1047,32 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
           {mstNote.state === 'ok' ? '✓ ' : mstNote.state === 'bad' ? '✗ ' : ''}{mstNote.text}
         </div>
       )}
+      {!running && <PeriodButtons from={from} to={to} onPick={(start, end) => { setFrom(start); setTo(end); }} />}
       {/* Ghi rõ ngày bằng chữ để kiểm tra lại trước khi đồng bộ. */}
       {from && to && (() => {
         const months = from <= to ? splitMonths(from, to).length : 0;
         const tooLong = months > MAX_MONTHS;
-        const year = Number((from || isoDate(now)).slice(0, 4));
-        const today = isoDate(new Date());
-        const yearEnd = `${year}-12-31`;
         return (
           <div className={`text-base ${from > to || tooLong ? 'text-red-700' : 'text-slate-700'}`}>
             Sẽ lấy hóa đơn lập từ <b>{longDate(from)}</b> đến <b>{longDate(to)}</b> <span className="text-slate-500">({dmy(from)} – {dmy(to)}, ngày/tháng/năm)</span>
             {from > to && ' — ngày bắt đầu đang sau ngày kết thúc'}
-            {months > 1 && !tooLong && <span className="text-slate-500"> — chia <b>{months} đợt</b>, mỗi tháng 1 đợt, chạy lần lượt (để chạy qua đêm được)</span>}
+            {months > 1 && !tooLong && <span className="text-slate-500"> — chia <b>{months} đợt</b>, mỗi tháng một đợt</span>}
             {tooLong && ` — quá ${MAX_MONTHS} tháng (đang ${months} tháng), chọn lại`}
-            {!running && (
-              <button className="ml-3 text-sm font-medium text-teal-700 hover:underline" type="button"
-                onClick={() => { setFrom(`${year}-01-01`); setTo(yearEnd < today ? yearEnd : today); }}>
-                Chọn cả năm {year}
-              </button>
-            )}
           </div>
         );
       })()}
+      <div className="flex flex-wrap items-center gap-2">
+        {running ? (
+          <button className="button button-secondary h-12 px-6 text-base" onClick={cancel} type="button"><Square size={16} /> Dừng</button>
+        ) : (
+          <>
+            {resumable && <button className="button button-secondary h-12 px-4 text-base" disabled={loading} onClick={() => void start(true)} title="Làm tiếp từ chỗ bị lỗi / bị dừng, bỏ qua hóa đơn đã có trong bảng. Cần nhập lại mật khẩu." type="button"><RefreshCw size={18} /> Chạy lại từ chỗ lỗi</button>}
+            {isRunner
+              ? <button className="button button-primary h-12 px-6 text-base" onClick={() => void start()} type="button"><RefreshCw size={18} /> Đồng bộ</button>
+              : <RunButtons list={tab === 'list'} disabled={loading} blocked={mergeBlocked} preferMerge={preferMerge} onRun={(fresh) => void start(false, fresh)} />}
+          </>
+        )}
+      </div>
       {(running || bars.some((bar) => bar.pct > 0)) && (
         <div className="space-y-3">
           {(summary || (live && startedAt)) && (
@@ -1012,7 +1103,7 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
               </div>
             );
           })}
-          {running && <div className="text-sm text-slate-500">{showWindow ? 'Cửa sổ cổng thuế đang mở (tự đóng khi xong) — đừng bấm gì trong đó, đừng đóng nó.' : 'Đang chạy ngầm (cửa sổ cổng thuế thu nhỏ dưới thanh tác vụ, tự đóng khi xong) — đừng đóng nó.'}</div>}
+          {running && bars.length > 0 && <div className="text-sm text-slate-500">{showWindow ? 'Cửa sổ cổng thuế đang mở (tự đóng khi xong) — đừng bấm gì trong đó, đừng đóng nó.' : 'Đang chạy ngầm (cửa sổ cổng thuế thu nhỏ dưới thanh tác vụ, tự đóng khi xong) — đừng đóng nó.'}</div>}
           {!running && lastSync && !errorLine && <div className="text-sm text-slate-500">Đồng bộ lúc: <b>{lastSync.toLocaleTimeString('vi-VN')}</b></div>}
         </div>
       )}
@@ -1027,11 +1118,12 @@ export function PortalSyncBar({ onSynced, onStart, onPartial, beforeStart, inspe
         <div className="space-y-2">
           <div className="flex items-center gap-3 text-sm font-medium text-slate-700">
             Thông tin kỹ thuật (gửi cho người làm tool nếu đồng bộ lỗi)
-            <button className="button button-secondary text-sm" type="button" onClick={() => copyText(diagnostic)}>Chép</button>
+            <button className="button button-secondary text-sm" type="button" onClick={() => void copyText(diagnostic)}>Chép</button>
           </div>
           <textarea className="text-input h-40 w-full font-mono text-xs" readOnly value={diagnostic} onFocus={(e) => e.target.select()} />
         </div>
       )}
+      {installed && install}
     </section>
   );
 }

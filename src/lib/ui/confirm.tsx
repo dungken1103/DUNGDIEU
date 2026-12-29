@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AlertTriangle, HelpCircle } from 'lucide-react';
+import { AUTH_EXPIRED_EVENT } from '../core/api';
 
 export interface ConfirmOptions {
   title?: string;
@@ -15,7 +16,7 @@ function ConfirmDialog({ options, onDone }: { options: ConfirmOptions; onDone: (
   const confirmRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     confirmRef.current?.focus();
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onDone(false); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.repeat) onDone(false); };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [onDone]);
@@ -53,10 +54,14 @@ export function confirmDialog(input: string | ConfirmOptions): Promise<boolean> 
     const done = (ok: boolean) => {
       if (finished) return;
       finished = true;
+      window.removeEventListener(AUTH_EXPIRED_EVENT, expired);
       root.unmount();
       host.remove();
       resolve(ok);
     };
+    // Hết hạn đăng nhập lúc đang hỏi: trang bên dưới đã đóng, không để hộp nằm đè lên màn đăng nhập.
+    const expired = () => done(false);
+    window.addEventListener(AUTH_EXPIRED_EVENT, expired);
     root.render(<ConfirmDialog options={options} onDone={done} />);
   });
 }
@@ -67,7 +72,7 @@ function ImportModeDialog({ unit, existing, onDone }: { unit: string; existing: 
   const appendRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     appendRef.current?.focus();
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onDone(null); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.repeat) onDone(null); };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [onDone]);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, KeyRound, Pencil, Plus, Power, Trash2, X } from 'lucide-react';
+import { Check, KeyRound, Pencil, Plus, Power, Trash2 } from 'lucide-react';
 import { api, errorMessage } from '../../lib/core/api';
 import { ExcelFilterCell } from '../common/ExcelFilter';
 import { SheetTable } from '../common/SheetTable';
@@ -29,6 +29,8 @@ interface KeyEvent {
 }
 
 const POLL_MS = 5000;
+/** Dòng tóm tắt ở bước Tải sao kê: chỉ để biết còn key hay không, không cần hỏi dày. */
+const SUMMARY_POLL_MS = 30_000;
 
 const STATUS_BADGE: Record<KeyStatus, { label: string; className: string }> = {
   ACTIVE: { label: 'Sẵn sàng', className: 'badge-ok' },
@@ -50,7 +52,7 @@ const EVENT_BADGE: Record<string, string> = {
 const formatTime = (value: string | null) => (value ? new Date(value).toLocaleString('vi-VN') : '—');
 
 /**
- * Thẻ ở bước "Công ty & danh mục" cho mọi người dùng: chỉ cho biết đã dùng mấy / tổng số key (hôm nay).
+ * Dòng nhỏ cạnh nút "Bóc tách dữ liệu" cho mọi người dùng: đã dùng mấy / tổng số key (hôm nay).
  * Thêm / sửa / xóa key nằm riêng trong menu admin (KeysManagePanel).
  */
 export function KeysSummary() {
@@ -59,32 +61,29 @@ export function KeysSummary() {
   useEffect(() => {
     const load = () => api.get<ApiKeyRow[]>('/keys').then(({ data }) => { setKeys(data); setError(''); }).catch(async (requestError) => setError(await errorMessage(requestError, 'Không tải được số key.')));
     void load();
-    const timer = setInterval(() => void load(), POLL_MS);
+    const timer = setInterval(() => void load(), SUMMARY_POLL_MS);
     return () => clearInterval(timer);
   }, []);
 
   const total = keys?.length ?? 0;
   const used = keys?.filter((row) => row.callsToday > 0).length ?? 0;
   const usable = keys?.filter((row) => row.status === 'ACTIVE').length ?? 0;
+  if (error) return <p className="mt-2 text-xs text-rose-700" role="alert">{error}</p>;
+  if (!keys) return null;
   return (
-    <section className="card">
-      <p className="eyebrow">GEMINI</p>
-      <h2><KeyRound className="mr-2 inline text-slate-400" size={17} />API key</h2>
-      {error && <div className="error-banner mt-3" role="alert">{error}</div>}
-      {keys && (
-        <p className="muted mt-1">
-          {total === 0
-            ? 'Chưa có key nào — nhờ quản trị viên thêm key để bóc tách sao kê.'
-            : <>Đã dùng <b className="text-slate-700">{used}/{total}</b> key hôm nay{usable === 0 ? ' — không còn key khả dụng, nhờ quản trị viên thêm key mới.' : ` · còn ${usable} key khả dụng. Hết hạn mức sẽ tự chuyển sang key kế tiếp.`}</>}
-        </p>
-      )}
-    </section>
+    <p className={`mt-2 flex items-center gap-2 text-xs ${usable ? 'text-slate-500' : 'font-semibold text-rose-700'}`} title="Chỉ cần khi đọc PDF / ảnh bằng AI; file Excel không dùng key.">
+      <KeyRound size={13} className="flex-none" />
+      {total === 0
+        ? 'Chưa có API key — chưa đọc được PDF / ảnh, nhờ quản trị viên thêm key.'
+        : usable === 0
+          ? 'Hết API key dùng được hôm nay — chưa đọc được PDF / ảnh, nhờ quản trị viên thêm key.'
+          : `API key đọc PDF / ảnh: còn ${usable} key dùng được, hôm nay đã dùng ${used}/${total}.`}
+    </p>
   );
 }
 
 /** Admin thêm / sửa / xóa key (mở từ menu tài khoản → Quản trị → API key). */
-export function KeysManagePanel({ onClose }: { onClose: () => void }) {
-  const isAdmin = true;
+export function KeysManagePanel() {
   const [editing, setEditing] = useState<{ id: number; label: string } | null>(null);
   const keyValues = useCallback(({ row, index }: { row: ApiKeyRow; index: number }): Record<string, unknown> => ({
     index: index + 1, label: row.label, key: row.maskedKey, status: STATUS_BADGE[row.status].label, today: row.callsToday, total: row.callsTotal,
@@ -97,20 +96,22 @@ export function KeysManagePanel({ onClose }: { onClose: () => void }) {
   const [label, setLabel] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  /** Lỗi của lần tự làm mới, tách riêng để không xóa mất lỗi của thao tác vừa bấm. */
+  const [loadError, setLoadError] = useState('');
 
   const load = useCallback(async () => {
     try {
       const [keyList, eventList] = await Promise.all([
         api.get<ApiKeyRow[]>('/keys'),
-        isAdmin ? api.get<KeyEvent[]>('/keys/events', { params: { limit: 30 } }) : Promise.resolve({ data: [] as KeyEvent[] }),
+        api.get<KeyEvent[]>('/keys/events', { params: { limit: 30 } }),
       ]);
       setKeys(keyList.data);
       setEvents(eventList.data);
-      setError('');
+      setLoadError('');
     } catch (requestError) {
-      setError(await errorMessage(requestError, 'Không tải được danh sách API key.'));
+      setLoadError(await errorMessage(requestError, 'Không tải được danh sách API key.'));
     }
-  }, [isAdmin]);
+  }, []);
 
   useEffect(() => {
     void load();
@@ -120,6 +121,7 @@ export function KeysManagePanel({ onClose }: { onClose: () => void }) {
 
   const run = async (action: () => Promise<unknown>, failure: string) => {
     setBusy(true);
+    setError('');
     try {
       await action();
       await load();
@@ -155,28 +157,19 @@ export function KeysManagePanel({ onClose }: { onClose: () => void }) {
   const current = usable[0];
 
   return (
-    <div className="admin-embed" role="presentation" onClick={onClose}>
-    <section className="card panel-modal" role="dialog" aria-modal="true" aria-label="API key" onClick={(event) => event.stopPropagation()}>
-      <div className="section-heading">
-        <div>
-          <p className="eyebrow">GEMINI · QUẢN TRỊ</p>
-          <h2><KeyRound className="mr-2 inline text-slate-400" size={17} />API key</h2>
-          <p className="muted mt-1">
+    <div className="admin-embed">
+    <section className="card panel-modal" aria-label="API key">
+          <p className="muted text-sm">
             {keys.length === 0
               ? 'Chưa có key nào. Thêm key để bóc tách sao kê.'
               : usable.length === 0
                 ? 'Không còn key khả dụng — thêm key mới để tiếp tục.'
                 : `Đang dùng "${current.label}" · ${usable.length}/${keys.length} key khả dụng. Hết hạn mức sẽ tự chuyển sang key kế tiếp.`}
           </p>
-        </div>
-        <button className="icon-button" onClick={onClose} aria-label="Đóng" type="button"><X size={18} /></button>
-      </div>
 
-      {error && <div className="error-banner mt-4" role="alert">{error}</div>}
+      {(error || loadError) && <div className="error-banner mt-4" role="alert">{error || loadError}</div>}
 
-      {(
-        <>
-          {isAdmin && <div className="mt-5 flex flex-wrap items-start gap-2">
+          <div className="mt-4 flex flex-wrap items-start gap-2">
             <textarea
               className="text-input min-h-20 min-w-80 flex-1 py-2"
               value={input}
@@ -186,22 +179,22 @@ export function KeysManagePanel({ onClose }: { onClose: () => void }) {
             />
             <input className="text-input w-44" value={label} onChange={(event) => setLabel(event.target.value)} placeholder="Tên gợi nhớ (tùy chọn)" aria-label="Tên gợi nhớ" />
             <button className="button button-primary" disabled={busy || !input.trim()} onClick={addKeys} type="button"><Plus size={14} /> Thêm key</button>
-          </div>}
+          </div>
 
           <div className="table-scroll mt-4">
-            <SheetTable sheet="keys" className="transaction-table" style={{ minWidth: 760 }}>
+            <SheetTable sheet="keys" className="transaction-table actions-table" style={{ minWidth: 760 }}>
               <thead>
                 <tr>
-                  <th>#</th><th>TÊN</th><th>KEY</th><th>TRẠNG THÁI</th><th>HÔM NAY</th><th>TỔNG</th><th>DÙNG LẦN CUỐI</th><th>GHI CHÚ</th>{isAdmin && <th />}
+                  <th>#</th><th>TÊN</th><th>KEY</th><th>TRẠNG THÁI</th><th>HÔM NAY</th><th>TỔNG</th><th>DÙNG LẦN CUỐI</th><th>GHI CHÚ</th><th />
                 </tr>
                 <tr>
-                  {['index', 'label', 'key', 'status', 'today', 'total', 'lastUsed', 'note', ...(isAdmin ? [''] : [])].map((name, index) => (
+                  {['index', 'label', 'key', 'status', 'today', 'total', 'lastUsed', 'note', ''].map((name, index) => (
                     <ExcelFilterCell key={index} name={name || undefined} rows={keys.map((row, i) => ({ row, index: i }))} state={excel} />
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {keys.length === 0 && <tr><td className="empty-table" colSpan={isAdmin ? 9 : 8}>Chưa có key.</td></tr>}
+                {keys.length === 0 && <tr><td className="empty-table" colSpan={9}>Chưa có key.</td></tr>}
                 {excel.apply(keys.map((row, index) => ({ row, index }))).map(({ row, index }) => (
                   <tr key={row.id}>
                     <td>{index + 1}</td>
@@ -223,20 +216,19 @@ export function KeysManagePanel({ onClose }: { onClose: () => void }) {
                       {row.status === 'EXHAUSTED' && <>Dùng lại lúc {formatTime(row.exhaustedUntil)}</>}
                       {row.status === 'INVALID' && <span title={row.lastError || ''}>{(row.lastError || '').slice(0, 80)}</span>}
                     </td>
-                    {isAdmin && <td className="whitespace-nowrap">
+                    <td><span className="flex">
                       <button className="icon-button" disabled={busy} onClick={() => setEditing({ id: row.id, label: row.label })} title="Sửa tên key" type="button"><Pencil size={15} /></button>
                       <button className="icon-button" disabled={busy} onClick={() => toggle(row)} title={row.status === 'ACTIVE' ? 'Tắt key' : 'Bật lại key'} type="button"><Power size={15} /></button>
                       <button className="icon-button danger-icon" disabled={busy} onClick={() => remove(row)} title="Xóa key" type="button"><Trash2 size={15} /></button>
-                    </td>}
+                    </span></td>
                   </tr>
                 ))}
               </tbody>
             </SheetTable>
           </div>
 
-          {isAdmin && <>
-          <p className="eyebrow mt-5">NHẬT KÝ ĐỔI KEY</p>
-          <ul className="mt-2 space-y-1 text-[11px]">
+          <div className="mt-5"><p className="eyebrow">NHẬT KÝ ĐỔI KEY</p></div>
+          <ul className="mt-2 space-y-1 text-xs">
             {events.length === 0 && <li className="muted">Chưa có sự kiện.</li>}
             {events.map((event) => (
               <li className="flex flex-wrap items-center gap-2" key={event.id}>
@@ -247,9 +239,6 @@ export function KeysManagePanel({ onClose }: { onClose: () => void }) {
               </li>
             ))}
           </ul>
-          </>}
-        </>
-      )}
     </section>
     </div>
   );
